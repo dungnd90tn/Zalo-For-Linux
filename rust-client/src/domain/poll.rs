@@ -15,9 +15,21 @@ pub struct PollDetails {
     pub options: Vec<PollOption>,
     pub closed: bool,
     pub anonymous: bool,
+    pub allow_multi_choices: bool,
     pub can_vote: bool,
     pub joined: Option<bool>,
     pub vote_pending: bool,
+}
+
+#[cfg(feature = "messaging")]
+pub(crate) fn valid_choices(choices: &[(u64, String)]) -> bool {
+    let mut ids = std::collections::HashSet::with_capacity(choices.len().min(MAX_POLL_OPTIONS));
+    (1..=MAX_POLL_OPTIONS).contains(&choices.len())
+        && choices.iter().all(|(id, text)| {
+            (1..=MAX_POLL_ID).contains(id)
+                && ids.insert(id)
+                && valid_text(text, MAX_POLL_OPTION_BYTES)
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +56,21 @@ pub(crate) enum PollVoteSettlement {
 }
 
 impl PollDetails {
+    pub fn matches_votes(&self, choices: &[(u64, String)]) -> bool {
+        self.joined == Some(true)
+            && !choices.is_empty()
+            && self.options.iter().filter(|option| option.voted).count() == choices.len()
+            && self
+                .options
+                .iter()
+                .filter(|option| option.voted)
+                .all(|option| {
+                    choices
+                        .iter()
+                        .any(|(id, text)| *id == option.option_id && *text == option.text)
+                })
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             valid_text(&self.question, MAX_POLL_QUESTION_BYTES)

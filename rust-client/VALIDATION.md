@@ -1948,6 +1948,20 @@ from the previous binary preserved all 19 synthetic messages at schema 25.
 The previous binary refused the upgraded profile. Real-service verification
 remains pending.
 
+### Multiple choices on a first vote
+
+Synthetic TLS/WSS verifies one request for the selected IDs, rejects stale
+labels and multiple choices in a single-choice poll, and confirms only the
+exact set reported in fresh details. A partial confirmation settles
+participation. An uncertain dispatch remains blocked after restart.
+
+The egui interaction test checks selecting and deselecting options before
+one explicit submission. The isolated X11 fixture uses
+`ZALO_UI_FIXTURE_READY=1 ZALO_UI_FIXTURE_MEDIA=poll-vote-multi` and was
+reviewed in Light and Dark at 1200×780 and 640×480. The all-feature
+library suite passed 910 tests and strict all-target Clippy passed.
+Real-account voting remains to be verified.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

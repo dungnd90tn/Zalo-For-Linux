@@ -24,8 +24,7 @@ enum Action {
     Read,
     Vote {
         poll_id: u64,
-        option_id: u64,
-        option_text: String,
+        choices: Vec<(u64, String)>,
     },
 }
 
@@ -197,12 +196,7 @@ impl Task {
         })
         .await??;
         self.apply_vote_state(request, &mut detail).await?;
-        let Action::Vote {
-            option_id,
-            option_text,
-            ..
-        } = &request.action
-        else {
+        let Action::Vote { choices, .. } = &request.action else {
             return Ok(Response::Detail(detail));
         };
         let outcome = if detail.joined == Some(true) {
@@ -210,10 +204,13 @@ impl Task {
         } else if detail.vote_pending {
             Some(PollVoteOutcome::Unknown)
         } else if !detail.can_vote
-            || !detail
-                .options
-                .iter()
-                .any(|option| option.option_id == *option_id && option.text == *option_text)
+            || (!detail.allow_multi_choices && choices.len() != 1)
+            || !choices.iter().all(|(id, text)| {
+                detail
+                    .options
+                    .iter()
+                    .any(|option| option.option_id == *id && option.text == *text)
+            })
         {
             Some(PollVoteOutcome::Unavailable)
         } else {
@@ -222,9 +219,10 @@ impl Task {
         if let Some(outcome) = outcome {
             return Ok(Response::Vote(outcome, Some(detail)));
         }
+        let option_ids: Vec<_> = choices.iter().map(|(id, _)| *id).collect();
         let vote_url = self.url_for(
             poll::VOTE_PATH,
-            poll::vote_parameters(self.poll_id, *option_id, self.session.imei())?,
+            poll::vote_parameters(self.poll_id, &option_ids, self.session.imei())?,
         )?;
         if !membership.applies(&request.group, self.session.account_id())
             || !poll::current(expiry, now_ms())
@@ -284,12 +282,8 @@ impl Task {
         if let Some(detail) = &mut latest {
             let joined = detail.joined == Some(true);
             if self.apply_vote_state(request, detail).await.is_ok() && joined {
-                let selected = detail
-                    .options
-                    .iter()
-                    .any(|option| option.option_id == *option_id && option.voted);
                 return Ok(Response::Vote(
-                    if selected {
+                    if detail.matches_votes(choices) {
                         PollVoteOutcome::Accepted
                     } else {
                         PollVoteOutcome::Joined
@@ -386,19 +380,14 @@ impl Polls {
                 message_id,
                 privacy_revision,
                 poll_id,
-                option_id,
-                option_text,
+                choices,
             } => (
                 request_id,
                 generation,
                 thread,
                 message_id,
                 privacy_revision,
-                Action::Vote {
-                    poll_id,
-                    option_id,
-                    option_text,
-                },
+                Action::Vote { poll_id, choices },
             ),
             command => return Ok(Some(command)),
         };

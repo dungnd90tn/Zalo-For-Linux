@@ -2911,7 +2911,13 @@ pub(in crate::ui) mod tests {
         let media_mode = std::env::var("ZALO_UI_FIXTURE_MEDIA").ok();
         let poll_details = matches!(
             media_mode.as_deref(),
-            Some("poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-unknown")
+            Some(
+                "poll-detail"
+                    | "poll-hidden"
+                    | "poll-vote"
+                    | "poll-vote-multi"
+                    | "poll-vote-unknown"
+            )
         );
         let attention_scene = std::env::var("ZALO_UI_FIXTURE_ATTENTION").ok();
         let forward_scene = std::env::var("ZALO_UI_FIXTURE_FORWARD").ok();
@@ -3883,6 +3889,7 @@ pub(in crate::ui) mod tests {
                     app.drafts.apply_live(&event, "11");
                 }
                 if media_mode.as_deref() == Some("files")
+                    || media_mode.as_deref() == Some("poll-vote-multi")
                     || forward_scene.is_some()
                     || recall_scene.is_some()
                     || delete_scene.is_some()
@@ -3964,7 +3971,8 @@ pub(in crate::ui) mod tests {
                 }),
                 false,
             )],
-            "poll" | "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-unknown" => vec![(
+            "poll" | "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-multi"
+            | "poll-vote-unknown" => vec![(
                 MediaKind::Poll,
                 serde_json::json!({"params":{
                     "msg":{"vi":"Đã tạo bình chọn mới cho nhóm"},
@@ -4005,7 +4013,13 @@ pub(in crate::ui) mod tests {
         };
         let thread = if matches!(
             mode,
-            "poll" | "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-unknown" | "files"
+            "poll"
+                | "poll-detail"
+                | "poll-hidden"
+                | "poll-vote"
+                | "poll-vote-multi"
+                | "poll-vote-unknown"
+                | "files"
         ) {
             "g:90"
         } else {
@@ -4075,7 +4089,7 @@ pub(in crate::ui) mod tests {
         app.compact_list = false;
         if matches!(
             mode,
-            "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-unknown"
+            "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-multi" | "poll-vote-unknown"
         ) {
             use crate::domain::poll::{PollDetails, PollOption};
             let group = app
@@ -4116,12 +4130,15 @@ pub(in crate::ui) mod tests {
                 options,
                 closed: counts_visible,
                 anonymous: true,
-                can_vote: mode == "poll-vote",
+                allow_multi_choices: mode == "poll-vote-multi",
+                can_vote: matches!(mode, "poll-vote" | "poll-vote-multi"),
                 joined: Some(false),
                 vote_pending: mode == "poll-vote-unknown",
             });
-            if mode == "poll-vote" {
-                polls.fixture_choice(1);
+            match mode {
+                "poll-vote" => polls.fixture_choices(&[1]),
+                "poll-vote-multi" => polls.fixture_choices(&[1, 3]),
+                _ => {}
             }
         }
         let (width, height, rgba) = std::thread::spawn(|| {

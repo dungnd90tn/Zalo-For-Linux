@@ -122,7 +122,7 @@ Nút micro bắt đầu ghi âm khi phiên Zalo và Linux hỗ trợ. Khay ghi �
 
 `chat.recommended` dùng thẻ native đọc nội dung chia sẻ. Chỉ liên kết đã đối chiếu nguồn mới mở được trong trình duyệt. `group.poll` dùng glyph bình chọn gốc và hiển thị thông báo hoặc câu hỏi có trong tin. Khi có mã bình chọn đã xác minh trong nhóm đủ điều kiện đang kết nối, chọn **Xem bình chọn** để đọc câu hỏi, các lựa chọn và số phiếu mà Zalo cho xem. Thẻ hiển thị trạng thái ẩn danh và đã đóng khi có dữ liệu. Nếu tải lỗi, chọn **Thử lại**.
 
-Với bình chọn còn mở, chỉ chọn một phương án và tài khoản chưa bỏ phiếu, chọn phương án rồi bấm **Gửi phiếu**. Thẻ phân biệt phiếu đã xác nhận, lượt tham gia đã xác nhận, phiếu bị từ chối và kết quả chưa rõ. Nếu kết quả chưa rõ, chọn **Cập nhật bình chọn** để kiểm tra lại. Chi tiết và phương án đang chọn chỉ tồn tại trong phạm vi tài khoản, hội thoại, trang và quyền riêng tư hiện tại. Thao tác giữ nguyên bản nháp.
+Với bình chọn còn mở mà tài khoản chưa tham gia, chọn phương án rồi bấm **Gửi phiếu**. Bình chọn một lựa chọn dùng nút radio. Bình chọn nhiều lựa chọn dùng ô đánh dấu, có thể bỏ dấu trước khi gửi và cần ít nhất một phương án. Thẻ phân biệt phiếu đã xác nhận, lượt tham gia đã xác nhận, phiếu bị từ chối và kết quả chưa rõ. Dùng **Cập nhật bình chọn** để đối chiếu toàn bộ phương án khi kết quả chưa rõ. Chi tiết và lựa chọn chỉ tồn tại trong phạm vi tài khoản, hội thoại, trang và quyền riêng tư hiện tại. Thao tác giữ nguyên bản nháp.
 
 Tên lấy từ cache danh bạ đúng tài khoản. DM chỉ dùng tiêu đề hội thoại khi thread và người gửi khớp. Nhóm không dùng tên nhóm làm tên thành viên. Chưa biết tên thì hiện “Người gửi”, avatar `?`; không thay tên bằng ID kỹ thuật.
 

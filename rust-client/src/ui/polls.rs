@@ -2,7 +2,10 @@
 use super::{group_members::Scope, visuals, NativeApp};
 use crate::{
     app::live::{LiveCommand, LiveConnection, LiveEvent, LiveWorker, PollVoteOutcome},
-    domain::{poll::PollDetails, MediaDescriptor, Message},
+    domain::{
+        poll::{valid_choices, PollDetails},
+        MediaDescriptor, Message,
+    },
 };
 use eframe::egui::{self, RichText};
 
@@ -32,10 +35,10 @@ enum ViewState {
 enum VoteState {
     #[default]
     Ready,
-    Chosen(u64),
-    Sending(u64),
+    Chosen(Vec<u64>),
+    Sending(Vec<(u64, String)>),
     Finished {
-        option_id: u64,
+        choices: Vec<(u64, String)>,
         outcome: PollVoteOutcome,
     },
 }
@@ -49,16 +52,29 @@ impl VoteState {
         matches!(self, Self::Ready | Self::Chosen(_))
     }
 
+    fn choose(&mut self, option_id: u64, multiple: bool) {
+        match self {
+            Self::Chosen(ids) if multiple => {
+                if let Some(index) = ids.iter().position(|id| *id == option_id) {
+                    ids.remove(index);
+                    if ids.is_empty() {
+                        *self = Self::Ready;
+                    }
+                } else {
+                    ids.push(option_id);
+                }
+            }
+            Self::Ready | Self::Chosen(_) => *self = Self::Chosen(vec![option_id]),
+            _ => {}
+        }
+    }
+
     fn refreshed(&mut self, detail: &PollDetails) {
         match self {
-            Self::Finished { option_id, outcome }
+            Self::Finished { choices, outcome }
                 if *outcome == PollVoteOutcome::Unknown && detail.joined == Some(true) =>
             {
-                *outcome = if detail
-                    .options
-                    .iter()
-                    .any(|option| option.option_id == *option_id && option.voted)
-                {
+                *outcome = if detail.matches_votes(choices) {
                     PollVoteOutcome::Accepted
                 } else {
                     PollVoteOutcome::Joined
@@ -183,10 +199,13 @@ impl Polls {
                 }) else {
                     return;
                 };
-                let VoteState::Sending(option_id) = view.vote else {
+                let VoteState::Sending(choices) = &mut view.vote else {
                     return;
                 };
-                view.vote = VoteState::Finished { option_id, outcome };
+                view.vote = VoteState::Finished {
+                    choices: std::mem::take(choices),
+                    outcome,
+                };
                 if let Some(detail) = detail.filter(|_| poll_id == Some(view.poll_id)) {
                     view.state = ViewState::Loaded(detail);
                 }
@@ -209,9 +228,9 @@ impl Polls {
     }
 
     #[cfg(test)]
-    pub(super) fn fixture_choice(&mut self, option_id: u64) {
+    pub(super) fn fixture_choices(&mut self, choices: &[u64]) {
         if let Some(view) = &mut self.view {
-            view.vote = VoteState::Chosen(option_id);
+            view.vote = VoteState::Chosen(choices.to_vec());
         }
     }
 }
@@ -347,19 +366,22 @@ impl Access<'_> {
         else {
             return;
         };
-        let (ViewState::Loaded(detail), VoteState::Chosen(option_id)) = (&view.state, &view.vote)
+        let (ViewState::Loaded(detail), VoteState::Chosen(selected)) = (&view.state, &view.vote)
         else {
             return;
         };
-        let option_id = *option_id;
-        let Some(option) = detail
+        if !detail.can_vote || (!detail.allow_multi_choices && selected.len() != 1) {
+            return;
+        }
+        let choices: Vec<_> = detail
             .options
             .iter()
-            .find(|option| option.option_id == option_id)
-            .filter(|_| detail.can_vote)
-        else {
+            .filter(|option| selected.contains(&option.option_id))
+            .map(|option| (option.option_id, option.text.clone()))
+            .collect();
+        if choices.len() != selected.len() || !valid_choices(&choices) {
             return;
-        };
+        }
         self.polls.serial = self.polls.serial.wrapping_add(1);
         let request_id = self.polls.serial;
         let command = LiveCommand::VotePoll {
@@ -369,15 +391,14 @@ impl Access<'_> {
             message_id: message.id.clone(),
             privacy_revision: self.scope.privacy_revision,
             poll_id,
-            option_id,
-            option_text: option.text.clone(),
+            choices: choices.clone(),
         };
         view.request_id = request_id;
         view.vote = if worker.submit(command).is_ok() {
-            VoteState::Sending(option_id)
+            VoteState::Sending(choices)
         } else {
             VoteState::Finished {
-                option_id,
+                choices,
                 outcome: PollVoteOutcome::Unavailable,
             }
         };
@@ -405,8 +426,11 @@ fn options(
     vote: &mut VoteState,
 ) {
     let colors = crate::theme::palette(ui.ctx());
+    if can_choose && detail.allow_multi_choices {
+        metadata(ui, "Có thể chọn nhiều phương án.");
+    }
     for option in &detail.options {
-        let chosen = matches!(vote, VoteState::Chosen(id) if *id == option.option_id);
+        let chosen = matches!(vote, VoteState::Chosen(ids) if ids.contains(&option.option_id));
         egui::Frame::none()
             .fill(if chosen {
                 colors.selected
@@ -419,11 +443,19 @@ fn options(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 if can_choose {
-                    if ui
-                        .add_enabled(enabled, egui::RadioButton::new(chosen, &option.text))
-                        .clicked()
-                    {
-                        *vote = VoteState::Chosen(option.option_id);
+                    let changed = if detail.allow_multi_choices {
+                        let mut checked = chosen;
+                        ui.spacing_mut().interact_size.y = visuals::ICON_BUTTON;
+                        let response = ui
+                            .add_enabled(enabled, egui::Checkbox::new(&mut checked, &option.text));
+                        visuals::focus_outline(ui, &response, response.rect, 8.0);
+                        response.changed()
+                    } else {
+                        ui.add_enabled(enabled, egui::RadioButton::new(chosen, &option.text))
+                            .clicked()
+                    };
+                    if changed {
+                        vote.choose(option.option_id, detail.allow_multi_choices);
                         ui.ctx().request_repaint();
                     }
                 } else {
@@ -474,7 +506,11 @@ fn vote_controls(ui: &mut egui::Ui, detail: &PollDetails, vote: &VoteState, enab
                 "Gửi phiếu",
                 true,
                 enabled && matches!(vote, VoteState::Chosen(_)),
-                "Chọn một phương án để gửi phiếu.",
+                if detail.allow_multi_choices {
+                    "Chọn ít nhất một phương án để gửi phiếu."
+                } else {
+                    "Chọn một phương án để gửi phiếu."
+                },
             )
             .clicked();
         }
@@ -557,6 +593,7 @@ mod tests {
             ],
             closed: true,
             anonymous: true,
+            allow_multi_choices: false,
             can_vote: false,
             joined: None,
             vote_pending: false,
@@ -665,12 +702,22 @@ mod tests {
 
     #[test]
     fn vote_requires_choice_then_confirmation_and_ignores_wrong_completion() {
+        verify_vote(false);
+    }
+
+    #[test]
+    fn multi_vote_toggles_and_confirms_exact_choices_in_poll_order() {
+        verify_vote(true);
+    }
+
+    fn verify_vote(multiple: bool) {
         let ctx = egui::Context::default();
         visuals::install(&ctx);
         let scope = scope();
         let message = message();
         let mut details = details();
         details.closed = false;
+        details.allow_multi_choices = multiple;
         details.joined = Some(false);
         details.can_vote = true;
         let mut polls = Polls::default();
@@ -718,28 +765,27 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let disabled = center(&frame(Vec::new()), "Gửi phiếu");
-        frame(vec![
-            egui::Event::PointerMoved(disabled),
-            pointer(disabled, true),
-        ]);
-        let output = frame(vec![pointer(disabled, false)]);
+        let output = frame(Vec::new());
+        let mut click = |output: &egui::FullOutput, label| {
+            let pos = center(output, label);
+            frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
+            frame(vec![pointer(pos, false)])
+        };
+        let output = click(&output, "Gửi phiếu");
         assert!(receiver.try_recv().is_err());
 
-        let option = center(&output, "Chiều thứ Tư");
-        frame(vec![
-            egui::Event::PointerMoved(option),
-            pointer(option, true),
-        ]);
-        let chosen = frame(vec![pointer(option, false)]);
+        let mut chosen = click(&output, "Chiều thứ Tư");
+        if multiple {
+            let empty = click(&chosen, "Chiều thứ Tư");
+            let empty = click(&empty, "Gửi phiếu");
+            assert!(receiver.try_recv().is_err());
+            chosen = click(&empty, "Chiều thứ Tư");
+        }
+        let chosen = click(&chosen, "Sáng thứ Hai");
         assert!(receiver.try_recv().is_err());
 
-        let confirm = center(&chosen, "Gửi phiếu");
-        frame(vec![
-            egui::Event::PointerMoved(confirm),
-            pointer(confirm, true),
-        ]);
-        frame(vec![pointer(confirm, false)]);
+        let sending = click(&chosen, "Gửi phiếu");
+        click(&sending, "Cập nhật bình chọn");
         let LiveCommand::VotePoll {
             request_id,
             generation,
@@ -747,8 +793,7 @@ mod tests {
             thread,
             message_id,
             poll_id,
-            option_id,
-            option_text,
+            choices,
         } = receiver.try_recv().unwrap()
         else {
             panic!("expected the explicitly confirmed vote");
@@ -758,15 +803,14 @@ mod tests {
             (scope.generation, scope.privacy_revision)
         );
         assert_eq!(
-            (
-                thread.as_str(),
-                message_id.as_str(),
-                poll_id,
-                option_id,
-                option_text.as_str()
-            ),
-            ("g:22", "901", 81, 2, "Chiều thứ Tư")
+            (thread.as_str(), message_id.as_str(), poll_id),
+            ("g:22", "901", 81)
         );
+        let mut expected = vec![(1, "Sáng thứ Hai".into())];
+        if multiple {
+            expected.push((2, "Chiều thứ Tư".into()));
+        }
+        assert_eq!(choices, expected);
         assert!(receiver.try_recv().is_err());
 
         let completion = |poll_id, outcome| LiveEvent::PollVoteFinished {
@@ -788,7 +832,7 @@ mod tests {
         );
         assert!(matches!(
             polls.view.as_ref().unwrap().vote,
-            VoteState::Sending(2)
+            VoteState::Sending(ref choices) if choices == &expected
         ));
         polls.observe(
             completion(81, PollVoteOutcome::Unknown),
@@ -796,5 +840,39 @@ mod tests {
             messages,
         );
         assert!(!polls.view.as_ref().unwrap().vote.lets_choose());
+    }
+
+    #[test]
+    fn refresh_only_accepts_an_unknown_vote_when_the_whole_choice_set_matches() {
+        let mut detail = details();
+        detail.allow_multi_choices = true;
+        detail.joined = Some(true);
+        detail.options[0].voted = true;
+        let pending = || VoteState::Finished {
+            choices: vec![(1, "Sáng thứ Hai".into()), (2, "Chiều thứ Tư".into())],
+            outcome: PollVoteOutcome::Unknown,
+        };
+
+        let mut subset = pending();
+        subset.refreshed(&detail);
+        assert!(matches!(
+            subset,
+            VoteState::Finished {
+                outcome: PollVoteOutcome::Joined,
+                ..
+            }
+        ));
+
+        let mut exact = pending();
+        detail.options[1].voted = true;
+        detail.options.swap(0, 1);
+        exact.refreshed(&detail);
+        assert!(matches!(
+            exact,
+            VoteState::Finished {
+                outcome: PollVoteOutcome::Accepted,
+                ..
+            }
+        ));
     }
 }

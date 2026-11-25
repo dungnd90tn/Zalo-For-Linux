@@ -24,7 +24,7 @@ Ba hạng mục đầu đã có trong bản thử `2.0.5-2` và qua kiểm thử
 
 - Đã triển khai thu hồi ảnh và tệp có xác nhận gửi từ Linux, theo từng tin hoặc từng ảnh trong album. Cần đối chiếu kết quả trên Linux và điện thoại bằng tài khoản thử, trong chat cá nhân và nhóm.
 - Đã thêm xem chi tiết bình chọn trong nhóm thường. Cần đối chiếu số phiếu giữa Linux và điện thoại cho bình chọn công khai, ẩn danh và ẩn kết quả trước khi tham gia.
-- Đã triển khai gửi phiếu lần đầu trong bình chọn đang mở và chỉ cho chọn một phương án. Cần kiểm tra trên tài khoản thử trước khi mở rộng sang đổi, rút phiếu và bình chọn nhiều lựa chọn.
+- Đã triển khai gửi phiếu lần đầu trong bình chọn đang mở, gồm cả chế độ chọn một và nhiều phương án. Cần đối chiếu toàn bộ lựa chọn trên Linux và điện thoại bằng tài khoản thử. Đổi và rút phiếu vẫn nằm trong kế hoạch.
 - Đã mở rộng chuyển tiếp tin văn bản từ chat cá nhân đến nhóm thường dưới 100 thành viên. Cần đối chiếu trên tài khoản thử, gồm một lượt chọn cả bạn bè và nhóm.
 - Đã thêm tin văn bản gốc từ nhóm thường dưới 100 thành viên vào luồng chuyển tiếp. Cần xác nhận các trường hợp nhóm nguồn khóa gửi, người dùng đã rời nhóm và chọn cả đích cá nhân lẫn nhóm trên thiết bị thật.
 - Đã thêm **Nhắc tất cả · @All** từ bộ chọn nhắc tên. Cần đối chiếu hiển thị và thông báo trên thiết bị thứ hai với tài khoản thử, gồm cả nhóm vượt giới hạn được phép.

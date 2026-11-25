@@ -35,7 +35,7 @@ Dự án kết hợp giao diện `egui`/`eframe`, lịch sử trò chuyện lưu
 - **Phím tắt soạn tin:** `Enter` gửi, `Ctrl+Enter` (hoặc `Shift+Enter`) xuống dòng. Ứng dụng không gửi khi bộ gõ tiếng Việt đang soạn chữ.
 - **Có thông tin chẩn đoán:** lỗi kết nối hiển thị giai đoạn/nhóm lỗi, kèm nhật ký có giới hạn dung lượng để hỗ trợ điều tra.
 
-Trong nhóm thường đủ điều kiện, bấm **Xem bình chọn** để tải câu hỏi và các lựa chọn. Số phiếu hiện khi Zalo cho phép. Nếu chưa tham gia bình chọn đang mở và chỉ cho chọn một phương án, chọn phương án rồi bấm **Gửi phiếu**. Khi chưa rõ kết quả, dùng **Cập nhật bình chọn** để kiểm tra trạng thái.
+Trong nhóm thường đủ điều kiện, bấm **Xem bình chọn** để tải câu hỏi và các lựa chọn. Số phiếu hiện khi Zalo cho phép. Với bình chọn đang mở mà bạn chưa tham gia, chọn phương án rồi bấm **Gửi phiếu**. Bản đang phát triển cho phép đánh dấu nhiều phương án khi cài đặt bình chọn cho phép. Khi chưa rõ kết quả, dùng **Cập nhật bình chọn** để kiểm tra trạng thái.
 
 ## Ảnh chụp giao diện
 

@@ -17,14 +17,21 @@ pub(crate) fn parameters(poll_id: u64, imei: &str) -> Result<Value, WireError> {
 
 pub(crate) fn vote_parameters(
     poll_id: u64,
-    option_id: u64,
+    option_ids: &[u64],
     imei: &str,
 ) -> Result<Value, WireError> {
     let mut params = parameters(poll_id, imei)?;
-    if !(1..=MAX_POLL_ID).contains(&option_id) {
+    if !(1..=MAX_POLL_OPTIONS).contains(&option_ids.len()) {
         return Err(WireError::Invalid);
     }
-    params["option_ids"] = json!([option_id]);
+    let mut unique = HashSet::with_capacity(option_ids.len());
+    if !option_ids
+        .iter()
+        .all(|id| (1..=MAX_POLL_ID).contains(id) && unique.insert(id))
+    {
+        return Err(WireError::Invalid);
+    }
+    params["option_ids"] = json!(option_ids);
     Ok(params)
 }
 
@@ -108,16 +115,18 @@ pub(crate) fn detail(
         });
     }
     let closed = optional_flag(data, "closed")?.ok_or(WireError::Invalid)?;
+    let multi_choice = optional_flag(data, "allow_multi_choices").ok().flatten();
     let can_vote = !closed
         && current(expiry(payload), now_ms)
         && joined == Some(false)
-        && optional_flag(data, "allow_multi_choices") == Ok(Some(false))
+        && multi_choice.is_some()
         && valid_vote_flags
         && !options.iter().any(|option| option.voted);
     let detail = PollDetails {
         question: data["question"].as_str().ok_or(WireError::Invalid)?.into(),
         closed,
         anonymous: optional_flag(data, "is_anonymous")?.ok_or(WireError::Invalid)?,
+        allow_multi_choices: multi_choice == Some(true),
         joined,
         can_vote,
         vote_pending: false,
@@ -182,15 +191,24 @@ mod tests {
     }
 
     #[test]
-    fn first_vote_requires_explicit_open_single_choice_and_unjoined_fields() {
+    fn first_vote_requires_explicit_open_choice_mode_and_unjoined_fields() {
         let group = Target::from_thread("g:22").unwrap();
         let mut response = payload();
-        response["data"]["allow_multi_choices"] = json!(false);
         assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
-        for expiry in [0, 101] {
-            response["data"]["expired_time"] = json!(expiry);
-            assert!(detail(&response, &group, 91, 100).unwrap().can_vote);
+        response["data"]["expired_time"] = json!(0);
+        assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
+        for multi in [false, true] {
+            response["data"]["allow_multi_choices"] = json!(multi);
+            for expiry in [0, 101] {
+                response["data"]["expired_time"] = json!(expiry);
+                let available = detail(&response, &group, 91, 100).unwrap();
+                assert!(available.can_vote);
+                assert_eq!(available.allow_multi_choices, multi);
+            }
         }
+        response["data"]["allow_multi_choices"] = json!("true");
+        assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
+        response["data"]["allow_multi_choices"] = json!(true);
         response["data"]["expired_time"] = json!(100);
         assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
         response["data"]["expired_time"] = json!(0);
@@ -198,10 +216,21 @@ mod tests {
         let detail = detail(&response, &group, 91, 100).unwrap();
         assert!(!detail.can_vote);
         assert!(detail.options[0].voted);
-        assert_eq!(
-            vote_parameters(91, 2, "imei"),
-            Ok(json!({"poll_id":91,"option_ids":[2],"imei":"imei"}))
-        );
-        assert_eq!(vote_parameters(91, 0, "imei"), Err(WireError::Invalid));
+    }
+
+    #[test]
+    fn vote_parameters_preserve_source_choice_array_and_reject_invalid_ids() {
+        for choices in [&[2][..], &[2, 1][..]] {
+            assert_eq!(
+                vote_parameters(91, choices, "imei"),
+                Ok(json!({"poll_id":91,"option_ids":choices,"imei":"imei"}))
+            );
+        }
+        for invalid in [&[][..], &[0], &[2, 2], &[MAX_POLL_ID + 1]] {
+            assert_eq!(
+                vote_parameters(91, invalid, "imei"),
+                Err(WireError::Invalid)
+            );
+        }
     }
 }

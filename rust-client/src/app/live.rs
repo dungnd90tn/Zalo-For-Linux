@@ -340,8 +340,7 @@ pub enum LiveCommand {
         message_id: String,
         privacy_revision: u64,
         poll_id: u64,
-        option_id: u64,
-        option_text: String,
+        choices: Vec<(u64, String)>,
     },
     Forward {
         request_id: u64,
@@ -1292,19 +1291,16 @@ impl LiveWorker {
                 thread,
                 message_id,
                 poll_id,
-                option_id,
-                option_text,
+                choices,
                 ..
             } => {
-                use crate::domain::poll::{MAX_POLL_ID, MAX_POLL_OPTION_BYTES};
+                use crate::domain::poll::{valid_choices, MAX_POLL_ID};
                 *request_id > 0
                     && Target::from_thread(thread)
                         .is_ok_and(|target| target.kind == ThreadKind::Group)
                     && crate::protocol::messaging::numeric_id(message_id).is_ok()
                     && (1..=MAX_POLL_ID).contains(poll_id)
-                    && (1..=MAX_POLL_ID).contains(option_id)
-                    && !option_text.is_empty()
-                    && option_text.len() <= MAX_POLL_OPTION_BYTES
+                    && valid_choices(choices)
             }
             LiveCommand::Forward {
                 request_id,
