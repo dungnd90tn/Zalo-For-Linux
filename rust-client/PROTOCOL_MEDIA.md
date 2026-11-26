@@ -64,8 +64,16 @@ previous vote and labels. Schema 28 journals a digest of the requested IDs
 and labels before dispatch. A fresh detail response with explicit selection
 flags must confirm the exact replacement. Confirmed withdrawal also clears
 the first-vote guard so the account can vote again. Uncertain edits stay
-blocked across restart. Creation and background updates remain outside this
-flow.
+blocked across restart.
+
+The PC client reads poll details on `group.poll` notices (N145346–145384)
+and routes push controls with `act_type: "poll"` to the same handler
+(N248951, N383329–383380). Native treats a committed matching notice or an
+authenticated `601/0` control as a refresh hint for the open card. A hint
+conveys the group and poll IDs. The existing scoped detail request verifies
+membership and privacy before replacing data. The card defers refresh during
+selection, editing and submission, and keeps its last detail on read failure.
+Creation remains a separate flow.
 
 `share.file` maps to the original file type. Its card reads `content.title`,
 `content.href` and string/object `params.fileSize`, `fileExt`, `fType`; `fType=2`

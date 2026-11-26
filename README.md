@@ -39,6 +39,8 @@ Trong nhóm thường đủ điều kiện, bấm **Xem bình chọn** để t�
 
 Trong bản đang phát triển, với bình chọn đang mở và công khai kết quả, chọn **Đổi phiếu** để sửa lựa chọn rồi bấm **Lưu phiếu**. Để rút phiếu, chọn **Bỏ chọn tất cả**, sau đó bấm **Rút phiếu**. Ứng dụng giữ yêu cầu chưa xác nhận qua lần mở lại để tránh gửi trùng.
 
+Thẻ bình chọn đang mở tự tải lại khi nhận thông báo khớp từ Zalo. Ứng dụng đợi thao tác chọn, sửa hoặc gửi phiếu kết thúc rồi mới cập nhật.
+
 ## Ảnh chụp giao diện
 
 Các ảnh dưới đây là **ảnh giả lập**: chụp từ chế độ `--demo` với hội thoại tự tạo, không có tài khoản hay tin nhắn thật. Ảnh lấy từ chính cửa sổ ứng dụng (xem [VALIDATION.md](rust-client/VALIDATION.md) để tái tạo).

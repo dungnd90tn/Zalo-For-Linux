@@ -104,6 +104,7 @@ impl Projection {
                 messages.clear();
             }
             LiveEvent::ReactionsChanged { thread, .. }
+            | LiveEvent::PollNoticeChanged { thread, .. }
                 if !self.confirmed
                     || self.status != LivePrivacyStatus::Ready
                     || self.hidden.contains(thread) =>

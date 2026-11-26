@@ -710,6 +710,15 @@ impl NativeApp {
             self.quarantine_privacy(&mut state, ctx, true);
         }
         #[cfg(feature = "messaging")]
+        if state.polls.wants_refresh() {
+            let scope = self.poll_scope(&state);
+            state.polls.refresh_pending(
+                scope.as_ref(),
+                &self.model.messages,
+                state.worker.as_ref(),
+            );
+        }
+        #[cfg(feature = "messaging")]
         if state.privacy.ready() {
             state.stickers.poll(ctx, deadline, &mut remaining);
         }
@@ -883,6 +892,22 @@ impl NativeApp {
         let Some(event) = state.privacy.project(event) else {
             return;
         };
+        match &event {
+            LiveEvent::Received { message, .. }
+                if matches!(message.media, Some(crate::domain::MediaDescriptor::Poll(_))) =>
+            {
+                let scope = self.poll_scope(state);
+                state.polls.note_received(scope.as_ref(), message);
+            }
+            LiveEvent::PollNoticeChanged {
+                thread, poll_id, ..
+            } => {
+                let scope = self.poll_scope(state);
+                state.polls.note_notice(scope.as_ref(), thread, *poll_id);
+                return;
+            }
+            _ => {}
+        }
         if let LiveEvent::MessagesExpired { expired, .. } = &event {
             for message in expired {
                 self.drafts.remove_message_reply(
@@ -4151,6 +4176,9 @@ pub(in crate::ui) mod tests {
             });
             match mode {
                 "poll-vote" => polls.fixture_choices(&[1]),
+                "poll-vote-multi" if std::env::var_os("ZALO_UI_FIXTURE_POLL_REFRESH").is_some() => {
+                    polls.fixture_refresh();
+                }
                 "poll-vote-multi" => polls.fixture_choices(&[1, 3]),
                 "poll-vote-edit" => polls.fixture_edit(&[2, 3]),
                 "poll-vote-withdraw" => polls.fixture_edit(&[]),

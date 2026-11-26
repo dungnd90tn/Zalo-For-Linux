@@ -23,10 +23,12 @@ struct View {
     request_id: u64,
     state: ViewState,
     vote: VoteState,
+    refresh_pending: bool,
 }
 
 enum ViewState {
     Loading,
+    Refreshing(PollDetails),
     Failed(&'static str),
     Loaded(PollDetails),
 }
@@ -155,7 +157,17 @@ impl View {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.state, ViewState::Loading) || self.vote.busy()
+        matches!(self.state, ViewState::Loading | ViewState::Refreshing(_)) || self.vote.busy()
+    }
+}
+
+fn detail_command(scope: &Scope, message_id: &str, request_id: u64) -> LiveCommand {
+    LiveCommand::LoadPollDetail {
+        generation: scope.generation,
+        thread: scope.thread.clone(),
+        privacy_revision: scope.privacy_revision,
+        message_id: message_id.to_owned(),
+        request_id,
     }
 }
 
@@ -187,6 +199,67 @@ impl Polls {
         self.view = None;
     }
 
+    pub(super) fn note_received(&mut self, scope: Option<&Scope>, message: &Message) {
+        if let Some(id) = scope.and_then(|scope| poll_id(scope, message)) {
+            self.note_notice(scope, &message.thread_id, id);
+        }
+    }
+
+    pub(super) fn note_notice(&mut self, scope: Option<&Scope>, thread: &str, poll_id: u64) {
+        if let Some(view) = self.view.as_mut().filter(|view| {
+            scope == Some(&view.scope) && view.scope.thread == thread && view.poll_id == poll_id
+        }) {
+            view.refresh_pending = true;
+        }
+    }
+
+    pub(super) fn wants_refresh(&self) -> bool {
+        self.available
+            && self.view.as_ref().is_some_and(|view| {
+                view.refresh_pending
+                    && matches!(view.state, ViewState::Loaded(_))
+                    && !matches!(
+                        view.vote,
+                        VoteState::Chosen(_) | VoteState::Editing { .. } | VoteState::Sending(_)
+                    )
+            })
+    }
+
+    pub(super) fn refresh_pending(
+        &mut self,
+        scope: Option<&Scope>,
+        messages: &[Message],
+        worker: Option<&LiveWorker>,
+    ) {
+        if !self.wants_refresh() {
+            return;
+        }
+        self.sync(scope, messages);
+        let Some(worker) = worker else {
+            return;
+        };
+        let Some(view) = self
+            .view
+            .as_mut()
+            .filter(|view| worker.account_id() == view.scope.account)
+        else {
+            return;
+        };
+        view.refresh_pending = false;
+        self.serial = self.serial.wrapping_add(1);
+        if worker
+            .submit(detail_command(&view.scope, &view.message_id, self.serial))
+            .is_ok()
+        {
+            view.request_id = self.serial;
+            if let ViewState::Loaded(detail) =
+                std::mem::replace(&mut view.state, ViewState::Loading)
+            {
+                view.state = ViewState::Refreshing(detail);
+            }
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         event: LiveEvent,
@@ -214,7 +287,7 @@ impl Polls {
                 self.sync(scope, messages);
                 let Some(view) = self.view.as_mut().filter(|view| {
                     scope == Some(&view.scope)
-                        && matches!(view.state, ViewState::Loading)
+                        && matches!(view.state, ViewState::Loading | ViewState::Refreshing(_))
                         && view.scope.account == account_id
                         && view.scope.thread == thread
                         && view.scope.generation == generation
@@ -224,11 +297,15 @@ impl Polls {
                 }) else {
                     return;
                 };
-                view.state = match detail {
-                    Some(detail) if poll_id == Some(view.poll_id) => {
+                view.state = match (
+                    detail.filter(|_| poll_id == Some(view.poll_id)),
+                    std::mem::replace(&mut view.state, ViewState::Loading),
+                ) {
+                    (Some(detail), _) => {
                         view.vote.refreshed(&detail);
                         ViewState::Loaded(detail)
                     }
+                    (None, ViewState::Refreshing(previous)) => ViewState::Loaded(previous),
                     _ => ViewState::Failed(notice.unwrap_or(LOAD_FAILED)),
                 };
             }
@@ -283,13 +360,24 @@ impl Polls {
             request_id: 1,
             state: ViewState::Loaded(detail),
             vote: VoteState::Ready,
+            refresh_pending: false,
         });
+        self.serial = 1;
     }
 
     #[cfg(test)]
     pub(super) fn fixture_choices(&mut self, choices: &[u64]) {
         if let Some(view) = &mut self.view {
             view.vote = VoteState::Chosen(choices.to_vec());
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_refresh(&mut self) {
+        if let Some(view) = &mut self.view {
+            if let ViewState::Loaded(detail) = &view.state {
+                view.state = ViewState::Refreshing(detail.clone());
+            }
         }
     }
 
@@ -320,7 +408,7 @@ impl Access<'_> {
             .as_ref()
             .filter(|view| view.matches(self.scope, message))?;
         match &view.state {
-            ViewState::Loaded(detail) => Some(detail),
+            ViewState::Loaded(detail) | ViewState::Refreshing(detail) => Some(detail),
             _ => None,
         }
     }
@@ -334,17 +422,13 @@ impl Access<'_> {
         else {
             return;
         };
-        let ViewState::Loaded(detail) = &view.state else {
-            return;
+        let (detail, enabled) = match &view.state {
+            ViewState::Loaded(detail) => (detail, self.worker.is_some()),
+            ViewState::Refreshing(detail) => (detail, false),
+            _ => return,
         };
         let can_choose = view.vote.can_choose(detail);
-        options(
-            ui,
-            detail,
-            can_choose,
-            self.worker.is_some(),
-            &mut view.vote,
-        );
+        options(ui, detail, can_choose, enabled, &mut view.vote);
     }
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, message: &Message) -> bool {
@@ -366,8 +450,9 @@ impl Access<'_> {
                     return true;
                 }
                 ViewState::Failed(notice) => metadata(ui, notice),
-                ViewState::Loaded(ref detail) => {
-                    if vote_controls(ui, detail, &mut view.vote, self.worker.is_some()) {
+                ViewState::Loaded(ref detail) | ViewState::Refreshing(ref detail) => {
+                    let enabled = self.worker.is_some() && !view.busy();
+                    if vote_controls(ui, detail, &mut view.vote, enabled) {
                         self.submit_vote(ui, message, poll_id);
                     }
                 }
@@ -379,7 +464,7 @@ impl Access<'_> {
             .as_ref()
             .filter(|view| view.matches(self.scope, message));
         let label = match current.map(|view| &view.state) {
-            Some(ViewState::Loaded(_)) => "Cập nhật bình chọn",
+            Some(ViewState::Loaded(_) | ViewState::Refreshing(_)) => "Cập nhật bình chọn",
             Some(ViewState::Failed(_)) => "Thử lại",
             _ => "Xem bình chọn",
         };
@@ -396,13 +481,7 @@ impl Access<'_> {
         if let Some(worker) = worker.filter(|_| response.clicked()) {
             self.polls.serial = self.polls.serial.wrapping_add(1);
             let request_id = self.polls.serial;
-            let command = LiveCommand::LoadPollDetail {
-                generation: self.scope.generation,
-                thread: self.scope.thread.clone(),
-                privacy_revision: self.scope.privacy_revision,
-                message_id: message.id.clone(),
-                request_id,
-            };
+            let command = detail_command(self.scope, &message.id, request_id);
             let state = if worker.submit(command).is_ok() {
                 ViewState::Loading
             } else {
@@ -421,6 +500,7 @@ impl Access<'_> {
                 state,
                 request_id,
                 vote,
+                refresh_pending: false,
             });
             ui.ctx().request_repaint();
         }
@@ -632,6 +712,7 @@ fn vote_controls(
         });
         if cancel {
             *vote = VoteState::Ready;
+            ui.ctx().request_repaint();
         }
         return submit;
     }
@@ -791,6 +872,167 @@ mod tests {
         };
         polls.observe(reply(&scope, "901", 81), Some(&next), messages);
         assert!(polls.view.is_none());
+    }
+
+    #[test]
+    fn only_a_matching_notice_refreshes_an_open_poll() {
+        let scope = scope();
+        let message = message();
+        let messages = std::slice::from_ref(&message);
+        let (worker, mut commands, _) = LiveWorker::presentation_fixture(&scope.account);
+        let mut polls = Polls::default();
+        let mut notice = message.clone();
+        notice.id = "902".into();
+        let notify_and_tick = |polls: &mut Polls, scope, notice: &Message| {
+            polls.note_received(scope, notice);
+            polls.refresh_pending(scope, messages, Some(&worker));
+        };
+        notify_and_tick(&mut polls, Some(&scope), &notice);
+        assert!(polls.view.is_none());
+        assert!(commands.try_recv().is_err());
+
+        polls.fixture(scope.clone(), &message, details());
+        let mut wrong_account = notice.clone();
+        wrong_account.account_id = "33".into();
+        let mut wrong_thread = notice.clone();
+        wrong_thread.thread_id = "g:33".into();
+        for wrong in [&wrong_account, &wrong_thread] {
+            notify_and_tick(&mut polls, Some(&scope), wrong);
+            assert!(commands.try_recv().is_err());
+        }
+        let mut wrong_poll = notice.clone();
+        if let Some(MediaDescriptor::Poll(poll)) = &mut wrong_poll.media {
+            poll.poll_id = Some(82);
+        }
+        notify_and_tick(&mut polls, Some(&scope), &wrong_poll);
+        polls.note_notice(Some(&scope), "g:33", 81);
+        polls.note_notice(Some(&scope), "g:22", 82);
+        polls.note_notice(None, "g:22", 81);
+        polls.note_received(
+            Some(&Scope {
+                privacy_revision: scope.privacy_revision + 1,
+                ..scope.clone()
+            }),
+            &notice,
+        );
+        polls.refresh_pending(Some(&scope), messages, Some(&worker));
+        assert!(commands.try_recv().is_err());
+
+        notify_and_tick(&mut polls, Some(&scope), &notice);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            LiveCommand::LoadPollDetail {
+                ref thread,
+                ref message_id,
+                generation,
+                request_id: 2,
+                privacy_revision,
+            } if thread == &scope.thread && message_id == &message.id
+                && generation == scope.generation && privacy_revision == scope.privacy_revision
+        ));
+        assert!(matches!(
+            polls.view.as_ref().unwrap().state,
+            ViewState::Refreshing(_)
+        ));
+    }
+
+    #[test]
+    fn notices_coalesce_during_vote_work_and_refresh_without_hiding_details() {
+        let scope = scope();
+        let message = message();
+        let messages = std::slice::from_ref(&message);
+        let mut notice = message.clone();
+        notice.id = "902".into();
+        let (worker, mut commands, _) = LiveWorker::presentation_fixture(&scope.account);
+        let mut polls = Polls::default();
+        let mut initial = details();
+        initial.closed = false;
+        polls.fixture(scope.clone(), &message, initial.clone());
+        let tick = |polls: &mut Polls| polls.refresh_pending(Some(&scope), messages, Some(&worker));
+        let mut next_request = || {
+            let LiveCommand::LoadPollDetail { request_id, .. } = commands.try_recv().unwrap()
+            else {
+                panic!("expected a read-only poll detail refresh");
+            };
+            assert!(commands.try_recv().is_err());
+            request_id
+        };
+
+        for vote in [
+            VoteState::Chosen(vec![1]),
+            VoteState::Editing {
+                previous: vec![(1, "Sáng thứ Hai".into())],
+                selected: vec![2],
+            },
+            VoteState::Sending(Submission {
+                previous: None,
+                choices: vec![(1, "Sáng thứ Hai".into())],
+            }),
+        ] {
+            polls.view.as_mut().unwrap().vote = vote;
+            for _ in 0..3 {
+                polls.note_received(Some(&scope), &notice);
+                tick(&mut polls);
+                assert!(matches!(
+                    polls.view.as_ref().unwrap().state,
+                    ViewState::Loaded(ref detail) if detail == &initial
+                ));
+            }
+            assert!(polls.view.as_ref().unwrap().refresh_pending);
+        }
+        polls.view.as_mut().unwrap().vote = VoteState::Ready;
+        tick(&mut polls);
+        let first = next_request();
+        assert_eq!(first, 2);
+        for _ in 0..3 {
+            polls.note_notice(Some(&scope), &scope.thread, 81);
+            tick(&mut polls);
+        }
+        assert!(matches!(
+            polls.view.as_ref().unwrap().state,
+            ViewState::Refreshing(ref detail) if detail == &initial
+        ));
+        let completion = |request_id, detail| LiveEvent::PollDetail {
+            account_id: scope.account.clone(),
+            thread: scope.thread.clone(),
+            message_id: message.id.clone(),
+            poll_id: Some(81),
+            request_id,
+            generation: scope.generation,
+            privacy_revision: scope.privacy_revision,
+            detail,
+            notice: None,
+        };
+        polls.observe(
+            completion(first - 1, Some(details())),
+            Some(&scope),
+            messages,
+        );
+        assert!(matches!(
+            polls.view.as_ref().unwrap().state,
+            ViewState::Refreshing(ref detail) if detail == &initial
+        ));
+        polls.observe(completion(first, None), Some(&scope), messages);
+        assert!(matches!(
+            polls.view.as_ref().unwrap().state,
+            ViewState::Loaded(ref detail) if detail == &initial
+        ));
+        tick(&mut polls);
+        let second = next_request();
+        assert_eq!(second, first + 1);
+        let mut updated = details();
+        updated.options[0].votes = Some(4);
+        polls.observe(
+            completion(second, Some(updated.clone())),
+            Some(&scope),
+            messages,
+        );
+        assert!(matches!(
+            polls.view.as_ref().unwrap().state,
+            ViewState::Loaded(ref detail) if detail == &updated
+        ));
+        tick(&mut polls);
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

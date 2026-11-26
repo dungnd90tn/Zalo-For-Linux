@@ -859,6 +859,13 @@ fn serve(
             ))
             .unwrap();
         }
+        if matches!(reply, Reply::GroupPoll) {
+            let update =
+                wire::encode_frame(521, 0, &group_poll_tests::poll_update_notice()).unwrap();
+            ws.send(tungstenite::Message::Binary(update.clone()))
+                .unwrap();
+            ws.send(tungstenite::Message::Binary(update)).unwrap();
+        }
         loop {
             let message = match ws.read() {
                 Ok(m) => m,

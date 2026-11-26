@@ -1,14 +1,57 @@
 //! Group poll transport and privacy-scoped detail projection.
 use super::messaging::{self as wire, Target, ThreadKind, WireError};
 use crate::domain::poll::{
-    vote_selection_digest, PollDetails, PollOption, MAX_POLL_ID, MAX_POLL_OPTIONS,
+    notice_id, vote_selection_digest, PollDetails, PollOption, MAX_POLL_ID, MAX_POLL_NOTICE_BYTES,
+    MAX_POLL_OPTIONS,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub(crate) const SERVICE: &str = "group_poll";
 pub(crate) const PATH: &str = "/api/poll/detail";
 pub(crate) const VOTE_PATH: &str = "/api/poll/vote";
+
+/// Poll entries from PC push controls are refresh hints, independent of message storage.
+pub(crate) fn control_hints(payload: &Value) -> BTreeSet<(String, u64)> {
+    if wire::service_code(payload).is_err() {
+        return BTreeSet::new();
+    }
+    let Some(controls) = payload
+        .pointer("/data/controls")
+        .and_then(Value::as_array)
+        .filter(|entries| entries.len() <= wire::MAX_BATCH)
+    else {
+        return BTreeSet::new();
+    };
+    controls
+        .iter()
+        .filter_map(|entry| {
+            let control = entry.get("content")?;
+            if control.get("act_type")?.as_str()? != "poll" {
+                return None;
+            }
+            let content = control.get("content")?;
+            if !matches!(
+                content.get("action")?.as_str()?,
+                "create" | "share" | "vote" | "update" | "close"
+            ) {
+                return None;
+            }
+            let params = content.get("params")?.as_str()?;
+            if params.len() > MAX_POLL_NOTICE_BYTES {
+                return None;
+            }
+            let poll_id = notice_id(&serde_json::from_str::<Value>(params).ok()?)?;
+            let destination = control.get("idTo")?;
+            let target = match destination.as_str() {
+                Some(id) => Target::new(ThreadKind::Group, id.strip_prefix('g').unwrap_or(id)),
+                None => Target::new(ThreadKind::Group, &wire::id_string(destination).ok()?),
+            }
+            .ok()?;
+            Some((target.thread_id(), poll_id))
+        })
+        .collect()
+}
 
 pub(crate) fn parameters(poll_id: u64, imei: &str) -> Result<Value, WireError> {
     if poll_id == 0 || poll_id > MAX_POLL_ID || imei.is_empty() || imei.len() > 256 {
@@ -180,6 +223,53 @@ pub(crate) fn detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn poll_control(group_id: Value, action: &str, params: Value) -> Value {
+        json!({"content":{"act_type":"poll","idTo":group_id,"content":{
+            "action":action,"params":params
+        }}})
+    }
+
+    #[test]
+    fn push_poll_hints_validate_and_deduplicate_scope() {
+        let poll_id = json!("{\"pollId\":71,\"title\":\"ignored\"}");
+        let mut reaction = poll_control(json!("22"), "vote", poll_id.clone());
+        reaction["content"]["act_type"] = json!("reaction");
+        let mut frame = json!({"error_code":0,"data":{"controls":[
+            poll_control(json!("22"), "vote", poll_id.clone()),
+            poll_control(json!(22), "update", poll_id.clone()),
+            poll_control(json!("g23"), "close", poll_id.clone()),
+            poll_control(json!(22), "share", json!("{\"pollId\":\"72\"}")),
+            poll_control(json!(22), "create", json!("{\"pollId\":73}")),
+            poll_control(json!(22), "unknown", json!("{\"pollId\":74}")),
+            poll_control(json!("g:24"), "vote", poll_id),
+            poll_control(json!(22), "vote", json!({"pollId":75})),
+            poll_control(json!(22), "vote", json!("{\"pollId\":0}")),
+            poll_control(json!(22), "vote", json!("{\"pollId\":")),
+            poll_control(json!(22), "vote",
+                json!(format!("{{\"pollId\":76}}{}", " ".repeat(MAX_POLL_NOTICE_BYTES)))),
+            reaction,
+            null
+        ]}});
+        assert_eq!(
+            control_hints(&frame),
+            [("g:22", 71), ("g:22", 72), ("g:22", 73), ("g:23", 71)]
+                .map(|(thread, poll_id)| (thread.into(), poll_id))
+                .into()
+        );
+        frame["error_code"] = json!(1);
+        assert!(control_hints(&frame).is_empty());
+        frame["error_code"] = json!(0);
+        frame["data"]["controls"] = Value::Array(vec![
+            poll_control(
+                json!(22),
+                "vote",
+                json!("{\"pollId\":71}")
+            );
+            wire::MAX_BATCH + 1
+        ]);
+        assert!(control_hints(&frame).is_empty());
+    }
 
     fn payload() -> Value {
         json!({"error_code":0,"data":{"poll_id":91,"group_id":"22","question":"Đi ngày nào?",

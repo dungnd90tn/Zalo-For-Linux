@@ -45,6 +45,21 @@ pub(super) fn poll_notice() -> Value {
     ]}}})
 }
 
+pub(super) fn poll_update_notice() -> Value {
+    let mut frame = poll_notice();
+    let notice = &mut frame["data"]["data"]["groupMsgs"][0];
+    notice["msgId"] = json!("912");
+    notice["cliMsgId"] = json!("992");
+    notice["ts"] = json!(1760000001999_i64);
+    notice["content"]["action"] = json!("vote");
+    let params = json!({
+        "pollId":71, "pollVer":2, "question":"Nhóm chọn ngày nào?",
+        "msg":{"vi":"%1$s đã tham gia bình chọn %2$s"}
+    });
+    notice["content"]["params"] = Value::String(params.to_string());
+    frame
+}
+
 pub(super) fn respond(
     stream: &mut impl Write,
     state: &State,
@@ -155,6 +170,73 @@ fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
 }
 
 #[tokio::test]
+async fn poll_control_hint_requires_an_authenticated_visible_group() {
+    let fixture = Fixture::new(Reply::GroupPoll);
+    let mut connection = fixture.connection().await;
+    let db = Database::open(fixture.profile.clone(), "11".into())
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let events = Events {
+        unread: None,
+        account: "11".into(),
+        tx,
+        repaint: Arc::new(|| {}),
+        privacy: Default::default(),
+    };
+    let hint = json!({"controlId":"8","content":{
+        "act_type":"poll","idTo":"22","content":{"action":"vote","params":"{\"pollId\":71}"}
+    }});
+    let control = |cmd| DecodedFrame {
+        cmd,
+        sub_cmd: 0,
+        payload: json!({"error_code":0,"data":{"controls":[hint.clone(),hint.clone()]}}),
+    };
+    let ready = |hidden: bool| privacy::Projection {
+        status: LivePrivacyStatus::Ready,
+        revision: 4,
+        confirmed: true,
+        hidden: if hidden {
+            ["g:22".into()].into_iter().collect()
+        } else {
+            Default::default()
+        },
+        unlocked: None,
+    };
+    *events.privacy.write().unwrap() = ready(false);
+    connection
+        .process(control(601), &db, &events)
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(connection.next().await.unwrap().unwrap().cmd, 1);
+
+    *events.privacy.write().unwrap() = ready(true);
+    connection
+        .process(control(601), &db, &events)
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+
+    *events.privacy.write().unwrap() = ready(false);
+    connection
+        .process(control(603), &db, &events)
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    connection
+        .process(control(601), &db, &events)
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(LiveEvent::PollNoticeChanged { account_id, thread, poll_id: 71 })
+            if account_id == "11" && thread == "g:22"
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn actual_group_poll_detail_is_scoped_and_results_obey_privacy() {
     let fixture = Fixture::new(Reply::GroupPoll);
     let session = session(&fixture);
@@ -173,7 +255,8 @@ async fn actual_group_poll_detail_is_scoped_and_results_obey_privacy() {
 
     tokio::time::timeout(Duration::from_secs(20), async {
         let (mut online, mut saved, mut revision, mut enabled) = (false, false, None, false);
-        while !online || !saved || revision.is_none() || !enabled {
+        let mut update_saved = false;
+        while !online || !saved || !update_saved || revision.is_none() || !enabled {
             match incoming.recv().await.unwrap() {
                 LiveEvent::Connection {
                     state: LiveConnection::Online,
@@ -186,6 +269,17 @@ async fn actual_group_poll_detail_is_scoped_and_results_obey_privacy() {
                     ..
                 } if id > 1 => revision = Some(id),
                 LiveEvent::Received { message, .. } if message.id == "910" => saved = true,
+                LiveEvent::Received { message, .. } if message.id == "912" => {
+                    assert!(!update_saved, "replayed poll update was published twice");
+                    assert_eq!(
+                        (message.account_id.as_str(), message.thread_id.as_str()),
+                        ("11", "g:22")
+                    );
+                    assert!(matches!(message.media,
+                        Some(crate::domain::MediaDescriptor::Poll(poll)) if poll.poll_id == Some(71)
+                    ));
+                    update_saved = true;
+                }
                 LiveEvent::Fault { error, .. } => panic!("synthetic poll startup failed: {error}"),
                 _ => {}
             }
@@ -259,6 +353,9 @@ async fn actual_group_poll_detail_is_scoped_and_results_obey_privacy() {
                     }
                     LiveEvent::Fault { error, .. } => {
                         panic!("synthetic poll request failed: {error}")
+                    }
+                    LiveEvent::Received { message, .. } if message.id == "912" => {
+                        panic!("replayed poll update was published twice")
                     }
                     _ => {}
                 }

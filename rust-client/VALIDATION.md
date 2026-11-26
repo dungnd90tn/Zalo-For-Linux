@@ -1975,6 +1975,19 @@ Light and Dark at 1200×780 and 640×480. The all-feature library suite passed
 914 tests, Python tooling passed 19 tests, and strict all-target Clippy
 passed. Real-account verification remains pending.
 
+### Refreshing an open poll from incoming notices
+
+Loopback tests cover a committed `group.poll` notice with string parameters,
+duplicate replay, and authenticated `601/0` controls scoped to visible groups.
+The egui tests cover matching the open poll, coalescing queued hints, deferring
+while drafting or sending, stale responses, and keeping the previous details
+after an unsuccessful read. The all-feature library suite passed 918 tests and
+strict all-target Clippy passed.
+
+The `poll-vote-multi` X11 fixture with `ZALO_UI_FIXTURE_POLL_REFRESH=1`
+kept the card visible while its controls were disabled at 1200×780 and
+640×480 in both themes. Verification used synthetic data.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

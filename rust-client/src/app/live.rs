@@ -662,6 +662,11 @@ pub enum LiveEvent {
         account_id: String,
         available: bool,
     },
+    PollNoticeChanged {
+        account_id: String,
+        thread: String,
+        poll_id: u64,
+    },
     PollDetail {
         account_id: String,
         request_id: u64,
@@ -984,6 +989,7 @@ impl LiveEvent {
             | Self::RemoteHistoryCapability { account_id, .. }
             | Self::RemoteHistoryFinished { account_id, .. }
             | Self::PollDetailCapability { account_id, .. }
+            | Self::PollNoticeChanged { account_id, .. }
             | Self::PollDetail { account_id, .. }
             | Self::PollVoteFinished { account_id, .. }
             | Self::Recalled { account_id, .. }
@@ -2505,6 +2511,7 @@ impl super::Model {
             | LiveEvent::GroupPins { .. }
             | LiveEvent::GroupPinFinished { .. }
             | LiveEvent::PollDetailCapability { .. }
+            | LiveEvent::PollNoticeChanged { .. }
             | LiveEvent::PollDetail { .. }
             | LiveEvent::PollVoteFinished { .. }
             | LiveEvent::RecallFinished { .. }

@@ -1618,6 +1618,21 @@ impl Connection {
                 reactions::catchup_page(self, db, events, frame.cmd, &frame.payload).await?;
             }
             601 | 612 if self.decoder.authenticated() => {
+                if frame.cmd == 601 && frame.sub_cmd == 0 {
+                    for (thread, poll_id) in
+                        crate::protocol::group_poll::control_hints(&frame.payload)
+                    {
+                        if attention::permits_normal(events, &thread, true) {
+                            events
+                                .emit(LiveEvent::PollNoticeChanged {
+                                    account_id: events.account.clone(),
+                                    thread,
+                                    poll_id,
+                                })
+                                .await?;
+                        }
+                    }
+                }
                 reactions::receive(db, events, &frame.payload, frame.cmd, frame.sub_cmd).await?;
             }
             501 | 521 | 510 | 511 | 534 | 570 => {
