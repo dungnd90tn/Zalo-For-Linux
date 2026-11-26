@@ -1,6 +1,8 @@
 //! Group poll transport and privacy-scoped detail projection.
 use super::messaging::{self as wire, Target, ThreadKind, WireError};
-use crate::domain::poll::{PollDetails, PollOption, MAX_POLL_ID, MAX_POLL_OPTIONS};
+use crate::domain::poll::{
+    vote_selection_digest, PollDetails, PollOption, MAX_POLL_ID, MAX_POLL_OPTIONS,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -21,7 +23,7 @@ pub(crate) fn vote_parameters(
     imei: &str,
 ) -> Result<Value, WireError> {
     let mut params = parameters(poll_id, imei)?;
-    if !(1..=MAX_POLL_OPTIONS).contains(&option_ids.len()) {
+    if option_ids.len() > MAX_POLL_OPTIONS {
         return Err(WireError::Invalid);
     }
     let mut unique = HashSet::with_capacity(option_ids.len());
@@ -59,6 +61,36 @@ fn optional_flag(value: &Value, key: &str) -> Result<Option<bool>, WireError> {
         Some(Value::Bool(flag)) => Ok(Some(*flag)),
         _ => Err(WireError::Invalid),
     }
+}
+
+/// Require an explicit account selection snapshot before releasing an edit guard.
+/// A missing flag remains useful for display but cannot prove withdrawal or change.
+pub(crate) fn confirmed_vote_selection(
+    payload: &Value,
+    detail: &PollDetails,
+) -> Option<([u8; 32], bool)> {
+    let data = &payload["data"];
+    let multi = optional_flag(data, "allow_multi_choices").ok().flatten()?;
+    if optional_flag(data, "is_hide_vote_preview") != Ok(Some(false))
+        || !data["options"]
+            .as_array()?
+            .iter()
+            .all(|row| row["voted"].is_boolean())
+    {
+        return None;
+    }
+    let choices: Vec<_> = detail
+        .options
+        .iter()
+        .filter(|option| option.voted)
+        .map(|option| (option.option_id, option.text.clone()))
+        .collect();
+    if !multi && choices.len() > 1 {
+        return None;
+    }
+    detail
+        .matches_vote_change(&choices)
+        .then(|| (vote_selection_digest(&choices), choices.is_empty()))
 }
 
 pub(crate) fn detail(
@@ -122,11 +154,20 @@ pub(crate) fn detail(
         && multi_choice.is_some()
         && valid_vote_flags
         && !options.iter().any(|option| option.voted);
+    let selected = options.iter().filter(|option| option.voted).count();
+    let can_edit_vote = !closed
+        && current(expiry(payload), now_ms)
+        && joined == Some(true)
+        && hidden == Some(false)
+        && (multi_choice == Some(true) && selected > 0
+            || multi_choice == Some(false) && selected == 1)
+        && rows.iter().all(|row| row["voted"].is_boolean());
     let detail = PollDetails {
         question: data["question"].as_str().ok_or(WireError::Invalid)?.into(),
         closed,
         anonymous: optional_flag(data, "is_anonymous")?.ok_or(WireError::Invalid)?,
         allow_multi_choices: multi_choice == Some(true),
+        can_edit_vote,
         joined,
         can_vote,
         vote_pending: false,
@@ -220,17 +261,59 @@ mod tests {
 
     #[test]
     fn vote_parameters_preserve_source_choice_array_and_reject_invalid_ids() {
-        for choices in [&[2][..], &[2, 1][..]] {
+        for choices in [&[][..], &[2][..], &[2, 1][..]] {
             assert_eq!(
                 vote_parameters(91, choices, "imei"),
                 Ok(json!({"poll_id":91,"option_ids":choices,"imei":"imei"}))
             );
         }
-        for invalid in [&[][..], &[0], &[2, 2], &[MAX_POLL_ID + 1]] {
+        for invalid in [&[0][..], &[2, 2], &[MAX_POLL_ID + 1]] {
             assert_eq!(
                 vote_parameters(91, invalid, "imei"),
                 Err(WireError::Invalid)
             );
         }
+    }
+
+    #[test]
+    fn editing_and_confirmation_require_public_exact_vote_flags() {
+        let target = Target::from_thread("g:22").unwrap();
+        let mut payload = payload();
+        payload["data"]["joined"] = json!(true);
+        payload["data"]["expired_time"] = json!(0);
+        payload["data"]["allow_multi_choices"] = json!(false);
+        payload["data"]["options"][0]["voted"] = json!(true);
+        let check = |value: &Value| {
+            let details = detail(value, &target, 91, 100).unwrap();
+            (
+                details.can_edit_vote,
+                confirmed_vote_selection(value, &details),
+            )
+        };
+        assert_eq!(check(&payload), (false, None));
+        payload["data"]["options"][1]["voted"] = json!(false);
+        assert_eq!(
+            check(&payload),
+            (
+                true,
+                Some((vote_selection_digest(&[(1, "Thứ hai".into())]), false))
+            )
+        );
+        payload["data"]["options"][1]["voted"] = json!(true);
+        assert_eq!(check(&payload), (false, None));
+        payload["data"]["allow_multi_choices"] = json!(true);
+        let both = vote_selection_digest(&[(2, "Thứ sáu".into()), (1, "Thứ hai".into())]);
+        assert_eq!(check(&payload), (true, Some((both, false))));
+        payload["data"]["is_hide_vote_preview"] = json!(true);
+        assert_eq!(check(&payload), (false, None));
+        payload["data"]["is_hide_vote_preview"] = json!(false);
+        payload["data"]["joined"] = json!(false);
+        assert_eq!(check(&payload), (false, None));
+        payload["data"]["options"][0]["voted"] = json!(false);
+        payload["data"]["options"][1]["voted"] = json!(false);
+        assert_eq!(
+            check(&payload),
+            (false, Some((vote_selection_digest(&[]), true)))
+        );
     }
 }

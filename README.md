@@ -37,6 +37,8 @@ Dự án kết hợp giao diện `egui`/`eframe`, lịch sử trò chuyện lưu
 
 Trong nhóm thường đủ điều kiện, bấm **Xem bình chọn** để tải câu hỏi và các lựa chọn. Số phiếu hiện khi Zalo cho phép. Với bình chọn đang mở mà bạn chưa tham gia, chọn phương án rồi bấm **Gửi phiếu**. Bản đang phát triển cho phép đánh dấu nhiều phương án khi cài đặt bình chọn cho phép. Khi chưa rõ kết quả, dùng **Cập nhật bình chọn** để kiểm tra trạng thái.
 
+Trong bản đang phát triển, với bình chọn đang mở và công khai kết quả, chọn **Đổi phiếu** để sửa lựa chọn rồi bấm **Lưu phiếu**. Để rút phiếu, chọn **Bỏ chọn tất cả**, sau đó bấm **Rút phiếu**. Ứng dụng giữ yêu cầu chưa xác nhận qua lần mở lại để tránh gửi trùng.
+
 ## Ảnh chụp giao diện
 
 Các ảnh dưới đây là **ảnh giả lập**: chụp từ chế độ `--demo` với hội thoại tự tạo, không có tài khoản hay tin nhắn thật. Ảnh lấy từ chính cửa sổ ứng dụng (xem [VALIDATION.md](rust-client/VALIDATION.md) để tái tạo).

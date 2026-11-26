@@ -1,4 +1,4 @@
-//! Durable one-shot guard for an explicit first vote. It never stores the choice.
+//! Durable guards for explicit poll votes and changes with uncertain outcomes.
 use super::*;
 
 pub(super) fn initialize(conn: &Connection) -> Result<()> {
@@ -10,9 +10,24 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             message_id TEXT NOT NULL,
             joined INTEGER NOT NULL CHECK(joined IN (0,1)),
             PRIMARY KEY (account_id,poll_id)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS poll_vote_changes (
+            account_id TEXT NOT NULL,
+            poll_id INTEGER NOT NULL CHECK(poll_id BETWEEN 1 AND 9007199254740991),
+            thread_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            target_digest BLOB NOT NULL CHECK(typeof(target_digest)='blob' AND length(target_digest)=32),
+            PRIMARY KEY (account_id,poll_id)
         ) WITHOUT ROWID;",
     )?;
     Ok(())
+}
+
+#[cfg(feature = "messaging")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PollChangeSettlement {
+    NotDispatched,
+    Confirmed { withdrawn: bool },
 }
 
 #[cfg(feature = "messaging")]
@@ -72,11 +87,105 @@ mod live {
             }
             let inserted = tx.execute(
                 "INSERT INTO poll_vote_guards(account_id,poll_id,thread_id,message_id,joined)
-                 VALUES(?1,?2,?3,?4,0) ON CONFLICT(account_id,poll_id) DO NOTHING",
+                 SELECT ?1,?2,?3,?4,0
+                 WHERE NOT EXISTS(
+                     SELECT 1 FROM poll_vote_changes WHERE account_id=?1 AND poll_id=?2
+                 ) ON CONFLICT(account_id,poll_id) DO NOTHING",
                 params![account, poll_id, thread, message],
             )?;
             tx.commit()?;
             Ok(inserted == 1)
+        }
+
+        pub(crate) fn poll_change_digest(
+            &self,
+            account: &str,
+            poll_id: u64,
+        ) -> Result<Option<[u8; 32]>> {
+            validate_poll(account, poll_id)?;
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT target_digest FROM poll_vote_changes WHERE account_id=?1 AND poll_id=?2",
+                    params![account, poll_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        }
+
+        pub(crate) fn reserve_poll_change(
+            &mut self,
+            account: &str,
+            thread: &str,
+            message: &str,
+            poll_id: u64,
+            digest: [u8; 32],
+        ) -> Result<bool> {
+            validate_poll(account, poll_id)?;
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            if self.poll_detail_target(account, thread, message)? != Some(poll_id) {
+                return Ok(false);
+            }
+            let inserted = tx.execute(
+                "INSERT INTO poll_vote_changes(account_id,poll_id,thread_id,message_id,target_digest)
+                 SELECT ?1,?2,?3,?4,?5
+                 WHERE NOT EXISTS(
+                     SELECT 1 FROM poll_vote_guards WHERE account_id=?1 AND poll_id=?2 AND joined=0
+                 ) ON CONFLICT(account_id,poll_id) DO NOTHING",
+                params![account, poll_id, thread, message, digest.as_slice()],
+            )?;
+            tx.commit()?;
+            Ok(inserted == 1)
+        }
+
+        /// Confirmation from a fresh read can use another verified notice in the same group.
+        /// A request-specific rejection must identify the original notice.
+        pub(crate) fn settle_poll_change(
+            &mut self,
+            account: &str,
+            thread: &str,
+            message: &str,
+            poll_id: u64,
+            digest: [u8; 32],
+            settlement: PollChangeSettlement,
+        ) -> Result<bool> {
+            validate_poll(account, poll_id)?;
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let canonical = match settlement {
+                PollChangeSettlement::NotDispatched => false,
+                PollChangeSettlement::Confirmed { .. } => {
+                    if self.poll_detail_target(account, thread, message)? != Some(poll_id) {
+                        return Ok(false);
+                    }
+                    true
+                }
+            };
+            let removed = tx.execute(
+                "DELETE FROM poll_vote_changes
+                 WHERE account_id=?1 AND poll_id=?2 AND thread_id=?3 AND target_digest=?5
+                 AND (message_id=?4 OR ?6)",
+                params![
+                    account,
+                    poll_id,
+                    thread,
+                    message,
+                    digest.as_slice(),
+                    canonical
+                ],
+            )?;
+            if removed == 1
+                && matches!(
+                    settlement,
+                    PollChangeSettlement::Confirmed { withdrawn: true }
+                )
+            {
+                tx.execute(
+                    "DELETE FROM poll_vote_guards WHERE account_id=?1 AND poll_id=?2 AND joined=1",
+                    params![account, poll_id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(removed == 1)
         }
 
         pub(crate) fn settle_poll_vote(
@@ -122,6 +231,21 @@ mod tests {
     use crate::domain::poll::{PollVoteSettlement, PollVoteState};
     use serde_json::json;
 
+    struct Disposable(std::path::PathBuf);
+    impl Disposable {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "zalo-poll-vote-{}.sqlite3",
+                crate::domain::local_message_id().unwrap()
+            )))
+        }
+    }
+    impl Drop for Disposable {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     fn insert_notice(store: &mut MessageStore, account: &str, thread: &str, id: &str) {
         let content = MediaMessageContent::new(
             MediaKind::Poll,
@@ -151,23 +275,14 @@ mod tests {
 
     #[test]
     fn first_vote_guard_survives_upgrade_restart_and_notice_aliases() {
-        struct Disposable(std::path::PathBuf);
-        impl Drop for Disposable {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        let path = Disposable(std::env::temp_dir().join(format!(
-            "zalo-poll-vote-{}.sqlite3",
-            crate::domain::local_message_id().unwrap()
-        )));
+        let path = Disposable::new();
         let mut store = MessageStore::open(&path.0).unwrap();
         insert_notice(&mut store, "11", "g:21", "801");
         insert_notice(&mut store, "11", "g:22", "802");
         insert_notice(&mut store, "12", "g:21", "801");
         store
             .conn
-            .execute("DROP TABLE poll_vote_guards", [])
+            .execute_batch("DROP TABLE poll_vote_guards; DROP TABLE poll_vote_changes;")
             .unwrap();
         store.conn.pragma_update(None, "user_version", 24).unwrap();
         drop(store);
@@ -225,6 +340,105 @@ mod tests {
             .settle_poll_vote("12", "g:21", "801", 9, PollVoteSettlement::NotDispatched)
             .unwrap();
         assert_eq!(store.poll_vote_state("12", 9).unwrap(), None);
+        assert!(store.reserve_poll_vote("12", "g:21", "801", 9).unwrap());
+    }
+
+    #[test]
+    fn change_journal_survives_upgrade_restart_and_requires_same_group() {
+        let path = Disposable::new();
+        let mut store = MessageStore::open(&path.0).unwrap();
+        for (account, thread, message) in [
+            ("11", "g:21", "801"),
+            ("11", "g:21", "803"),
+            ("11", "g:22", "802"),
+            ("12", "g:21", "801"),
+        ] {
+            insert_notice(&mut store, account, thread, message);
+        }
+        store.replace_live_privacy("11", &[], None).unwrap();
+        assert!(store.reserve_poll_vote("11", "g:21", "801", 9).unwrap());
+        store
+            .settle_poll_vote("11", "g:21", "801", 9, PollVoteSettlement::Joined)
+            .unwrap();
+        store
+            .conn
+            .execute("DROP TABLE poll_vote_changes", [])
+            .unwrap();
+        store.conn.pragma_update(None, "user_version", 27).unwrap();
+        drop(store);
+
+        let digest = [42; 32];
+        let confirmed = PollChangeSettlement::Confirmed { withdrawn: true };
+        let mut store = MessageStore::open(&path.0).unwrap();
+        assert_eq!(store.poll_change_digest("11", 9).unwrap(), None);
+        assert_eq!(
+            store.poll_vote_state("11", 9).unwrap(),
+            Some(PollVoteState::Joined)
+        );
+        assert!(!store
+            .reserve_poll_change("11", "g:21", "801", 9, digest)
+            .unwrap());
+        store.replace_live_privacy("11", &[], None).unwrap();
+        assert!(store
+            .reserve_poll_change("11", "g:21", "801", 9, digest)
+            .unwrap());
+        assert!(!store
+            .reserve_poll_change("11", "g:21", "803", 9, [43; 32])
+            .unwrap());
+        assert_eq!(store.poll_change_digest("12", 9).unwrap(), None);
+        drop(store);
+
+        let mut store = MessageStore::open(&path.0).unwrap();
+        assert_eq!(store.poll_change_digest("11", 9).unwrap(), Some(digest));
+        assert!(!store
+            .settle_poll_change("11", "g:21", "801", 9, digest, confirmed)
+            .unwrap());
+        store.replace_live_privacy("11", &[], None).unwrap();
+        assert!(!store
+            .settle_poll_change("11", "g:22", "802", 9, digest, confirmed)
+            .unwrap());
+        assert!(!store
+            .settle_poll_change("11", "g:21", "803", 9, [43; 32], confirmed)
+            .unwrap());
+        assert!(!store
+            .settle_poll_change(
+                "11",
+                "g:21",
+                "803",
+                9,
+                digest,
+                PollChangeSettlement::NotDispatched
+            )
+            .unwrap());
+        assert_eq!(
+            store.poll_vote_state("11", 9).unwrap(),
+            Some(PollVoteState::Joined)
+        );
+        assert!(store
+            .settle_poll_change("11", "g:21", "803", 9, digest, confirmed)
+            .unwrap());
+        assert_eq!(store.poll_vote_state("11", 9).unwrap(), None);
+        assert_eq!(store.poll_change_digest("11", 9).unwrap(), None);
+        assert!(store.reserve_poll_vote("11", "g:21", "801", 9).unwrap());
+        assert!(!store
+            .reserve_poll_change("11", "g:21", "801", 9, digest)
+            .unwrap());
+
+        store.replace_live_privacy("12", &[], None).unwrap();
+        assert!(store
+            .reserve_poll_change("12", "g:21", "801", 9, digest)
+            .unwrap());
+        assert!(!store.reserve_poll_vote("12", "g:21", "801", 9).unwrap());
+        assert!(store
+            .settle_poll_change(
+                "12",
+                "g:21",
+                "801",
+                9,
+                digest,
+                PollChangeSettlement::NotDispatched
+            )
+            .unwrap());
         assert!(store.reserve_poll_vote("12", "g:21", "801", 9).unwrap());
     }
 }

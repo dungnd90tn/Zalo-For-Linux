@@ -33,6 +33,8 @@ mod message_media;
 mod message_reply;
 mod overview;
 pub mod photos;
+#[cfg(feature = "messaging")]
+pub(crate) use poll_votes::PollChangeSettlement;
 mod poll_votes;
 mod privacy;
 mod reactions;
@@ -45,7 +47,7 @@ mod voices;
 pub(crate) use sticker_send::Reservation as StickerReservation;
 
 pub const MAX_REFRESH_MESSAGES: usize = 50;
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// One received message with optional outbox hint and complete rich sidecars.
 /// The immutable metadata commits with its message and receive cursor.

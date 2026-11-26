@@ -1,4 +1,4 @@
-//! Bounded poll details and the local state of a first vote.
+//! Bounded poll details and the local state of a vote.
 use anyhow::{ensure, Result};
 use serde_json::Value;
 
@@ -17,6 +17,7 @@ pub struct PollDetails {
     pub anonymous: bool,
     pub allow_multi_choices: bool,
     pub can_vote: bool,
+    pub can_edit_vote: bool,
     pub joined: Option<bool>,
     pub vote_pending: bool,
 }
@@ -30,6 +31,22 @@ pub(crate) fn valid_choices(choices: &[(u64, String)]) -> bool {
                 && ids.insert(id)
                 && valid_text(text, MAX_POLL_OPTION_BYTES)
         })
+}
+
+#[cfg(feature = "messaging")]
+pub(crate) fn vote_selection_digest(choices: &[(u64, String)]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut ordered: Vec<_> = choices.iter().collect();
+    ordered.sort_unstable_by_key(|(id, _)| *id);
+    let mut hash = Sha256::new();
+    hash.update(b"zalo-native/poll-vote-change/v1\0");
+    for (id, label) in ordered {
+        hash.update(id.to_be_bytes());
+        hash.update((label.len() as u64).to_be_bytes());
+        hash.update(label.as_bytes());
+    }
+    hash.finalize().into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +88,14 @@ impl PollDetails {
                 })
     }
 
+    pub fn matches_vote_change(&self, choices: &[(u64, String)]) -> bool {
+        if choices.is_empty() {
+            self.joined == Some(false) && self.options.iter().all(|option| !option.voted)
+        } else {
+            self.matches_votes(choices)
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             valid_text(&self.question, MAX_POLL_QUESTION_BYTES)
@@ -83,7 +108,12 @@ impl PollDetails {
                     || (!self.closed
                         && self.joined == Some(false)
                         && !self.vote_pending
-                        && self.options.iter().all(|option| !option.voted))),
+                        && self.options.iter().all(|option| !option.voted)))
+                && (!self.can_edit_vote
+                    || (!self.closed
+                        && self.joined == Some(true)
+                        && !self.vote_pending
+                        && self.options.iter().any(|option| option.voted))),
             "Invalid poll details"
         );
         Ok(())

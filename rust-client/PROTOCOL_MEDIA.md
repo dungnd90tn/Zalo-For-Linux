@@ -53,8 +53,19 @@ bound group and message and omits the selected option. The vote transport
 uses a fresh connection without automatic retry. A fresh detail read
 confirms participation and confirms the choices only when the server
 explicitly reports the exact set. An uncertain vote
-remains blocked across restart. Creation, changing or withdrawing a vote,
-and background updates remain outside this flow.
+remains blocked across restart.
+
+Changing or withdrawing an existing vote uses the same endpoint with the full
+replacement array. Withdrawal sends `option_ids: []`. The desktop renderer
+passes the chosen IDs through unchanged when no options are being added
+(`main-startup.171f144ab54f0da65752.js`, lines 29691–29700).
+Native requires an open poll with public results and a fresh match for the
+previous vote and labels. Schema 28 journals a digest of the requested IDs
+and labels before dispatch. A fresh detail response with explicit selection
+flags must confirm the exact replacement. Confirmed withdrawal also clears
+the first-vote guard so the account can vote again. Uncertain edits stay
+blocked across restart. Creation and background updates remain outside this
+flow.
 
 `share.file` maps to the original file type. Its card reads `content.title`,
 `content.href` and string/object `params.fileSize`, `fileExt`, `fType`; `fType=2`

@@ -1962,6 +1962,19 @@ reviewed in Light and Dark at 1200×780 and 640×480. The all-feature
 library suite passed 910 tests and strict all-target Clippy passed.
 Real-account voting remains to be verified.
 
+### Changing or withdrawing an existing vote
+
+Synthetic TLS/WSS covers stale and unchanged choices, loss of the edit reply,
+no repeated edit after restart, confirmed withdrawal, and a subsequent first
+vote. The store tests cover exact confirmation scope and reopening a pending
+request. Release smoke upgraded a disposable schema 27 profile to schema 28
+and preserved its history and first-vote guard.
+
+The `poll-vote-edit` and `poll-vote-withdraw` X11 scenes were reviewed in
+Light and Dark at 1200×780 and 640×480. The all-feature library suite passed
+914 tests, Python tooling passed 19 tests, and strict all-target Clippy
+passed. Real-account verification remains pending.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

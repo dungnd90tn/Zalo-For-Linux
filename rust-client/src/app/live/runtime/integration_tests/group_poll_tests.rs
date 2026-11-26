@@ -6,11 +6,32 @@ pub(super) enum VoteReply {
     Lost,
     AcceptedMulti,
     PartialMulti,
+    Edit,
+    LostEdit,
+    Withdraw,
 }
 
 impl VoteReply {
     fn allows_multiple(self) -> bool {
-        matches!(self, Self::AcceptedMulti | Self::PartialMulti)
+        matches!(
+            self,
+            Self::AcceptedMulti | Self::PartialMulti | Self::Edit | Self::LostEdit
+        )
+    }
+
+    fn has_public_results(self) -> bool {
+        matches!(self, Self::Edit | Self::LostEdit | Self::Withdraw)
+    }
+
+    fn voted(self, sends: usize) -> (bool, bool) {
+        match self {
+            Self::Edit => (sends == 0, true),
+            Self::LostEdit => (true, true),
+            Self::Withdraw => (sends % 2 == 1, false),
+            Self::Lost => (false, false),
+            Self::AcceptedMulti => (sends > 0, sends > 0),
+            Self::Accepted | Self::PartialMulti => (sends > 0, false),
+        }
     }
 }
 
@@ -62,22 +83,20 @@ pub(super) fn respond(
                 parameters(query.as_bytes()),
                 json!({"poll_id":71,"imei":"native-fixture"})
             );
-            let (wrong_id, joined) = match vote {
+            let (wrong_id, (first, second)) = match vote {
                 None => {
                     let response = state.http_sends.fetch_add(1, Ordering::SeqCst);
-                    (response == 2, response == 1)
+                    (response == 2, (response == 1, false))
                 }
-                Some(mode) => (
-                    false,
-                    mode != VoteReply::Lost && state.http_sends.load(Ordering::SeqCst) != 0,
-                ),
+                Some(mode) => (false, mode.voted(state.http_sends.load(Ordering::SeqCst))),
             };
             let multi = vote.is_some_and(VoteReply::allows_multiple);
             json!({"poll_id":if wrong_id {72} else {71},"group_id":"22",
                 "question":"Nhóm chọn ngày nào?","closed":false,"is_anonymous":true,
-                "is_hide_vote_preview":true,"joined":joined,"allow_multi_choices":multi,"expired_time":0,
-                "options":[{"option_id":1,"content":"Thứ bảy","votes":2,"voted":joined},
-                           {"option_id":2,"content":"Chủ nhật","votes":0,"voted":joined && vote == Some(VoteReply::AcceptedMulti)}]})
+                "is_hide_vote_preview":!vote.is_some_and(VoteReply::has_public_results),
+                "joined":first || second,"allow_multi_choices":multi,"expired_time":0,
+                "options":[{"option_id":1,"content":"Thứ bảy","votes":2,"voted":first},
+                           {"option_id":2,"content":"Chủ nhật","votes":0,"voted":second}]})
         }
         "/api/poll/vote" if vote.is_some() => {
             assert!(headers.starts_with("GET "));
@@ -85,10 +104,15 @@ pub(super) fn respond(
             assert!(headers
                 .to_ascii_lowercase()
                 .contains("cookie: zpw_sek=synthetic"));
-            let option_ids: &[u64] = if vote.is_some_and(VoteReply::allows_multiple) {
-                &[2, 1]
-            } else {
-                &[1]
+            let mode = vote.unwrap();
+            let sends = state.http_sends.fetch_add(1, Ordering::SeqCst);
+            let option_ids: &[u64] = match (mode, sends) {
+                (VoteReply::Edit | VoteReply::LostEdit, 0) => &[2],
+                (VoteReply::Withdraw, 0 | 2) => &[1],
+                (VoteReply::Withdraw, 1) => &[],
+                (mode, 0) if mode.allows_multiple() => &[2, 1],
+                (_, 0) => &[1],
+                _ => panic!("unexpected duplicate vote"),
             };
             assert_eq!(
                 parameters(query.as_bytes()),
@@ -96,8 +120,7 @@ pub(super) fn respond(
                     "poll_id":71,"option_ids":option_ids,"imei":"native-fixture"
                 })
             );
-            assert_eq!(state.http_sends.fetch_add(1, Ordering::SeqCst), 0);
-            if vote == Some(VoteReply::Lost) {
+            if matches!(mode, VoteReply::Lost | VoteReply::LostEdit) {
                 return true;
             }
             json!({"options":[{"option_id":1,"content":"Thứ bảy","votes":2,"voted":true}]})
@@ -258,18 +281,25 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
         VoteReply::Lost,
         VoteReply::AcceptedMulti,
         VoteReply::PartialMulti,
+        VoteReply::Edit,
+        VoteReply::LostEdit,
+        VoteReply::Withdraw,
     ] {
         let fixture = Fixture::new(Reply::GroupPollVote(mode));
         let session = session(&fixture);
         let first = match mode {
-            VoteReply::Accepted | VoteReply::AcceptedMulti => PollVoteOutcome::Accepted,
+            VoteReply::Accepted
+            | VoteReply::AcceptedMulti
+            | VoteReply::Edit
+            | VoteReply::Withdraw => PollVoteOutcome::Accepted,
             VoteReply::PartialMulti => PollVoteOutcome::Joined,
-            VoteReply::Lost => PollVoteOutcome::Unknown,
+            VoteReply::Lost | VoteReply::LostEdit => PollVoteOutcome::Unknown,
         };
-        let restarted = if mode == VoteReply::Lost {
-            PollVoteOutcome::Unknown
-        } else {
-            PollVoteOutcome::Joined
+        let restarted = match mode {
+            VoteReply::Lost | VoteReply::LostEdit => PollVoteOutcome::Unknown,
+            VoteReply::Edit => PollVoteOutcome::Unavailable,
+            VoteReply::Withdraw => PollVoteOutcome::Accepted,
+            _ => PollVoteOutcome::Joined,
         };
         for (restart, expected) in [first, restarted].into_iter().enumerate() {
             let (commands, requests) = mpsc::channel(16);
@@ -317,25 +347,56 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
                     LiveEvent::Page { generation: 1, .. }
                 ) {}
 
-                let selection = if mode.allows_multiple() {
-                    vec![(2, "Chủ nhật"), (1, "Thứ bảy")]
-                } else {
-                    vec![(1, "Thứ bảy")]
-                };
+                let single = vec![(1, "Thứ bảy")];
+                let multiple = vec![(2, "Chủ nhật"), (1, "Thứ bảy")];
                 let mut attempts = Vec::new();
-                if restart == 0 {
-                    let mut stale = selection.clone();
-                    stale.last_mut().unwrap().1 = "Phương án cũ";
-                    attempts.push((stale, PollVoteOutcome::Unavailable));
-                    if !mode.allows_multiple() {
-                        attempts.push((
-                            vec![(1, "Thứ bảy"), (2, "Chủ nhật")],
-                            PollVoteOutcome::Unavailable,
-                        ));
+                match mode {
+                    VoteReply::Edit | VoteReply::LostEdit => {
+                        let target = vec![(2, "Chủ nhật")];
+                        if restart == 0 {
+                            attempts.push((
+                                target.clone(),
+                                Some(vec![(2, "Chủ nhật"), (1, "Tên cũ")]),
+                                PollVoteOutcome::Unavailable,
+                            ));
+                            attempts.push((
+                                multiple.iter().copied().rev().collect(),
+                                Some(multiple.clone()),
+                                PollVoteOutcome::Unavailable,
+                            ));
+                        }
+                        attempts.push((target, Some(multiple), expected));
+                    }
+                    VoteReply::Withdraw => {
+                        attempts.push((single.clone(), None, expected));
+                        if restart == 0 {
+                            attempts.push((Vec::new(), Some(single), PollVoteOutcome::Accepted));
+                        }
+                    }
+                    _ => {
+                        let selection = if mode.allows_multiple() {
+                            multiple.clone()
+                        } else {
+                            single
+                        };
+                        if restart == 0 {
+                            let mut stale = selection.clone();
+                            stale.last_mut().unwrap().1 = "Phương án cũ";
+                            attempts.push((stale, None, PollVoteOutcome::Unavailable));
+                            if !mode.allows_multiple() {
+                                attempts.push((multiple, None, PollVoteOutcome::Unavailable));
+                            }
+                        }
+                        attempts.push((selection, None, expected));
                     }
                 }
-                attempts.push((selection, expected));
-                for (index, (choices, expected)) in attempts.into_iter().enumerate() {
+                let owned = |choices: Vec<(_, &str)>| {
+                    choices
+                        .into_iter()
+                        .map(|(id, label)| (id, label.to_owned()))
+                        .collect()
+                };
+                for (index, (choices, previous, expected)) in attempts.into_iter().enumerate() {
                     let id = index as u64 + 1;
                     commands
                         .send(LiveCommand::VotePoll {
@@ -345,10 +406,8 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
                             request_id: id,
                             privacy_revision: revision,
                             poll_id: 71,
-                            choices: choices
-                                .into_iter()
-                                .map(|(id, text)| (id, text.into()))
-                                .collect(),
+                            choices: owned(choices),
+                            previous: previous.map(owned),
                         })
                         .await
                         .unwrap();
@@ -361,6 +420,7 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
                                 request_id,
                                 generation,
                                 outcome,
+                                detail,
                                 ..
                             } => {
                                 assert_eq!(
@@ -374,6 +434,11 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
                                     ("11", "g:22", "910", id, 1)
                                 );
                                 assert_eq!(outcome, expected);
+                                if mode == VoteReply::Withdraw && index == 1 {
+                                    let detail = detail.unwrap();
+                                    assert_eq!(detail.joined, Some(false));
+                                    assert!(detail.can_vote);
+                                }
                                 break;
                             }
                             LiveEvent::Fault { error, .. } => {
@@ -388,7 +453,15 @@ async fn actual_group_poll_vote_checks_fresh_choice_and_never_resends_after_rest
             .unwrap();
             stop.send(true).unwrap();
             actor.await.unwrap();
-            assert_eq!(fixture.state.http_sends.load(Ordering::SeqCst), 1);
+            let expected_sends = if mode == VoteReply::Withdraw {
+                restart + 2
+            } else {
+                1
+            };
+            assert_eq!(
+                fixture.state.http_sends.load(Ordering::SeqCst),
+                expected_sends
+            );
         }
     }
 }

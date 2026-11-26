@@ -1,8 +1,11 @@
 //! Manual poll requests bound to the active group and stored notice.
 use super::*;
 use crate::{
-    domain::poll::{PollDetails, PollVoteSettlement, PollVoteState},
+    domain::poll::{
+        valid_choices, vote_selection_digest, PollDetails, PollVoteSettlement, PollVoteState,
+    },
     protocol::group_poll as poll,
+    store::PollChangeSettlement,
 };
 use tokio::{task::JoinHandle, time::Instant};
 
@@ -25,12 +28,19 @@ enum Action {
     Vote {
         poll_id: u64,
         choices: Vec<(u64, String)>,
+        previous: Option<Vec<(u64, String)>>,
     },
 }
 
 enum Response {
     Detail(PollDetails),
     Vote(PollVoteOutcome, Option<PollDetails>),
+}
+
+#[derive(Clone, Copy)]
+enum Reservation {
+    First,
+    Change([u8; 32]),
 }
 
 impl Request {
@@ -108,6 +118,60 @@ impl Request {
             })
             .await
     }
+
+    async fn settle_change(
+        &self,
+        task: &Task,
+        digest: [u8; 32],
+        settlement: PollChangeSettlement,
+    ) -> Result<bool> {
+        let account = task.session.account_id().to_owned();
+        let request = self.clone();
+        let policy = task.policy.clone();
+        let poll_id = task.poll_id;
+        task.database
+            .call_with(StorageOperation::PersistAck, move |store| {
+                if matches!(settlement, PollChangeSettlement::Confirmed { .. })
+                    && (!request.group.permits(&policy)
+                        || store.poll_detail_target(
+                            &account,
+                            &request.group.thread,
+                            &request.message_id,
+                        )? != Some(poll_id))
+                {
+                    return Ok(false);
+                }
+                store.settle_poll_change(
+                    &account,
+                    &request.group.thread,
+                    &request.message_id,
+                    poll_id,
+                    digest,
+                    settlement,
+                )
+            })
+            .await
+    }
+
+    async fn release(&self, task: &Task, reservation: Reservation) -> Result<()> {
+        match reservation {
+            Reservation::First => {
+                self.settle_vote(task, PollVoteSettlement::NotDispatched)
+                    .await
+            }
+            Reservation::Change(digest) => {
+                self.settle_change(task, digest, PollChangeSettlement::NotDispatched)
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+}
+
+struct Snapshot {
+    detail: PollDetails,
+    expiry: Option<i64>,
+    selection: Option<([u8; 32], bool)>,
 }
 
 struct Task {
@@ -136,10 +200,14 @@ impl Task {
         Ok(url)
     }
 
-    async fn read(&self, url: Url) -> Result<(PollDetails, Option<i64>)> {
+    async fn read(&self, url: Url) -> Result<Snapshot> {
         let response = authenticated_request(&self.client, &self.session, url, None).await?;
         let detail = poll::detail(&response, &self.target, self.poll_id, now_ms())?;
-        Ok((detail, poll::expiry(&response)))
+        Ok(Snapshot {
+            selection: poll::confirmed_vote_selection(&response, &detail),
+            detail,
+            expiry: poll::expiry(&response),
+        })
     }
 
     async fn scope_is_current(&self, request: &Request) -> Result<bool> {
@@ -150,24 +218,63 @@ impl Task {
             && request.group.permits(&self.policy))
     }
 
-    async fn apply_vote_state(&self, request: &Request, detail: &mut PollDetails) -> Result<()> {
+    async fn apply_vote_state(&self, request: &Request, snapshot: &mut Snapshot) -> Result<()> {
         let account = self.session.account_id().to_owned();
         let poll_id = self.poll_id;
-        let mut state = self
+        let (mut state, mut change) = self
             .database
             .call_with(StorageOperation::LoadHistory, move |store| {
-                store.poll_vote_state(&account, poll_id)
+                Ok((
+                    store.poll_vote_state(&account, poll_id)?,
+                    store.poll_change_digest(&account, poll_id)?,
+                ))
             })
             .await?;
+        if let (Some(expected), Some((observed, withdrawn))) = (change, snapshot.selection) {
+            if expected == observed
+                && request
+                    .settle_change(
+                        self,
+                        expected,
+                        PollChangeSettlement::Confirmed { withdrawn },
+                    )
+                    .await?
+            {
+                change = None;
+                if withdrawn {
+                    state = None;
+                }
+            }
+        }
+        let detail = &mut snapshot.detail;
         if state == Some(PollVoteState::Pending) && detail.joined == Some(true) {
             request
                 .settle_vote(self, PollVoteSettlement::Joined)
                 .await?;
             state = Some(PollVoteState::Joined);
         }
-        detail.can_vote &= state.is_none();
-        detail.vote_pending = state == Some(PollVoteState::Pending);
+        detail.vote_pending = change.is_some() || state == Some(PollVoteState::Pending);
+        detail.can_vote &= !detail.vote_pending && state.is_none();
+        detail.can_edit_vote &= !detail.vote_pending;
         Ok(())
+    }
+
+    async fn reserve(&self, request: &Request, reservation: Reservation) -> Result<bool> {
+        let account = self.session.account_id().to_owned();
+        let thread = request.group.thread.clone();
+        let message = request.message_id.clone();
+        let id = self.poll_id;
+        self.database
+            .call_with(
+                StorageOperation::PrepareOutgoing,
+                move |store| match reservation {
+                    Reservation::First => store.reserve_poll_vote(&account, &thread, &message, id),
+                    Reservation::Change(digest) => {
+                        store.reserve_poll_change(&account, &thread, &message, id, digest)
+                    }
+                },
+            )
+            .await
     }
 
     async fn run(&self, request: &Request) -> Result<Response> {
@@ -175,7 +282,7 @@ impl Task {
             poll::PATH,
             poll::parameters(self.poll_id, self.session.imei())?,
         )?;
-        let (membership, mut detail, expiry) = tokio::time::timeout(DEADLINE, async {
+        let (membership, mut snapshot) = tokio::time::timeout(DEADLINE, async {
             let (visibility, membership) = tokio::try_join!(
                 verify_group(&self.client, &self.session, &self.target),
                 group_roster::verify_members(
@@ -191,20 +298,49 @@ impl Task {
             {
                 return Err(WireError::Unsupported.into());
             }
-            let (detail, expiry) = self.read(read_url.clone()).await?;
-            Ok::<_, anyhow::Error>((membership, detail, expiry))
+            let snapshot = self.read(read_url.clone()).await?;
+            Ok::<_, anyhow::Error>((membership, snapshot))
         })
         .await??;
-        self.apply_vote_state(request, &mut detail).await?;
-        let Action::Vote { choices, .. } = &request.action else {
-            return Ok(Response::Detail(detail));
+        self.apply_vote_state(request, &mut snapshot).await?;
+        let Action::Vote {
+            choices, previous, ..
+        } = &request.action
+        else {
+            return Ok(Response::Detail(snapshot.detail));
         };
-        let outcome = if detail.joined == Some(true) {
-            Some(PollVoteOutcome::Joined)
-        } else if detail.vote_pending {
-            Some(PollVoteOutcome::Unknown)
-        } else if !detail.can_vote
-            || (!detail.allow_multi_choices && choices.len() != 1)
+        let detail = &snapshot.detail;
+        if detail.vote_pending {
+            return Ok(Response::Vote(
+                PollVoteOutcome::Unknown,
+                Some(snapshot.detail),
+            ));
+        }
+        let reservation = match previous {
+            None if detail.joined == Some(true) => {
+                return Ok(Response::Vote(
+                    PollVoteOutcome::Joined,
+                    Some(snapshot.detail),
+                ));
+            }
+            None if detail.can_vote && valid_choices(choices) => Reservation::First,
+            Some(previous)
+                if detail.can_edit_vote
+                    && valid_choices(previous)
+                    && detail.matches_votes(previous)
+                    && (choices.is_empty() || valid_choices(choices))
+                    && !detail.matches_vote_change(choices) =>
+            {
+                Reservation::Change(vote_selection_digest(choices))
+            }
+            _ => {
+                return Ok(Response::Vote(
+                    PollVoteOutcome::Unavailable,
+                    Some(snapshot.detail),
+                ));
+            }
+        };
+        if (!detail.allow_multi_choices && choices.len() > 1)
             || !choices.iter().all(|(id, text)| {
                 detail
                     .options
@@ -212,12 +348,10 @@ impl Task {
                     .any(|option| option.option_id == *id && option.text == *text)
             })
         {
-            Some(PollVoteOutcome::Unavailable)
-        } else {
-            None
-        };
-        if let Some(outcome) = outcome {
-            return Ok(Response::Vote(outcome, Some(detail)));
+            return Ok(Response::Vote(
+                PollVoteOutcome::Unavailable,
+                Some(snapshot.detail),
+            ));
         }
         let option_ids: Vec<_> = choices.iter().map(|(id, _)| *id).collect();
         let vote_url = self.url_for(
@@ -225,41 +359,29 @@ impl Task {
             poll::vote_parameters(self.poll_id, &option_ids, self.session.imei())?,
         )?;
         if !membership.applies(&request.group, self.session.account_id())
-            || !poll::current(expiry, now_ms())
+            || !poll::current(snapshot.expiry, now_ms())
             || !self.scope_is_current(request).await?
         {
             return Ok(Response::Vote(PollVoteOutcome::Unavailable, None));
         }
-        let account = self.session.account_id().to_owned();
-        let thread = request.group.thread.clone();
-        let message = request.message_id.clone();
-        let id = self.poll_id;
-        let reserved = self
-            .database
-            .call_with(StorageOperation::PrepareOutgoing, move |store| {
-                store.reserve_poll_vote(&account, &thread, &message, id)
-            })
-            .await?;
-        if !reserved {
-            self.apply_vote_state(request, &mut detail).await?;
+        if !self.reserve(request, reservation).await? {
+            self.apply_vote_state(request, &mut snapshot).await?;
             return Ok(Response::Vote(
-                if detail.vote_pending {
+                if snapshot.detail.vote_pending {
                     PollVoteOutcome::Unknown
                 } else {
                     PollVoteOutcome::Unavailable
                 },
-                Some(detail),
+                Some(snapshot.detail),
             ));
         }
 
         if !request.group.permits(&self.policy)
-            || !poll::current(expiry, now_ms())
+            || !poll::current(snapshot.expiry, now_ms())
             || !membership.applies(&request.group, self.session.account_id())
             || !matches!(self.scope_is_current(request).await, Ok(true))
         {
-            request
-                .settle_vote(self, PollVoteSettlement::NotDispatched)
-                .await?;
+            request.release(self, reservation).await?;
             return Ok(Response::Vote(PollVoteOutcome::Unavailable, None));
         }
         let reply = authenticated_request(&self.vote_client, &self.session, vote_url, None).await;
@@ -267,9 +389,7 @@ impl Task {
         // failure can have lost the reply after the request took effect.
         let rejected = reply.as_ref().err().and_then(wire_error) == Some(&WireError::Service(166));
         if rejected {
-            request
-                .settle_vote(self, PollVoteSettlement::NotDispatched)
-                .await?;
+            request.release(self, reservation).await?;
             return Ok(Response::Vote(PollVoteOutcome::Rejected, None));
         }
 
@@ -277,24 +397,40 @@ impl Task {
         // A temporarily unjoined read cannot distinguish stale data from no vote.
         let mut latest = None;
         if matches!(self.scope_is_current(request).await, Ok(true)) {
-            latest = self.read(read_url).await.ok().map(|(detail, _)| detail);
+            latest = self.read(read_url).await.ok();
         }
-        if let Some(detail) = &mut latest {
-            let joined = detail.joined == Some(true);
-            if self.apply_vote_state(request, detail).await.is_ok() && joined {
-                return Ok(Response::Vote(
-                    if detail.matches_votes(choices) {
-                        PollVoteOutcome::Accepted
-                    } else {
-                        PollVoteOutcome::Joined
-                    },
-                    latest,
-                ));
+        if let Some(mut snapshot) = latest {
+            if self.apply_vote_state(request, &mut snapshot).await.is_ok()
+                && !snapshot.detail.vote_pending
+            {
+                let confirmed = match reservation {
+                    Reservation::First if snapshot.detail.joined == Some(true) => {
+                        Some(if snapshot.detail.matches_votes(choices) {
+                            PollVoteOutcome::Accepted
+                        } else {
+                            PollVoteOutcome::Joined
+                        })
+                    }
+                    Reservation::Change(digest)
+                        if snapshot.selection.is_some_and(|(seen, _)| seen == digest) =>
+                    {
+                        Some(PollVoteOutcome::Accepted)
+                    }
+                    _ => None,
+                };
+                if let Some(outcome) = confirmed {
+                    return Ok(Response::Vote(outcome, Some(snapshot.detail)));
+                }
             }
-            detail.can_vote = false;
-            detail.vote_pending = true;
+            snapshot.detail.can_vote = false;
+            snapshot.detail.can_edit_vote = false;
+            snapshot.detail.vote_pending = true;
+            return Ok(Response::Vote(
+                PollVoteOutcome::Unknown,
+                Some(snapshot.detail),
+            ));
         }
-        Ok(Response::Vote(PollVoteOutcome::Unknown, latest))
+        Ok(Response::Vote(PollVoteOutcome::Unknown, None))
     }
 }
 
@@ -381,13 +517,18 @@ impl Polls {
                 privacy_revision,
                 poll_id,
                 choices,
+                previous,
             } => (
                 request_id,
                 generation,
                 thread,
                 message_id,
                 privacy_revision,
-                Action::Vote { poll_id, choices },
+                Action::Vote {
+                    poll_id,
+                    choices,
+                    previous,
+                },
             ),
             command => return Ok(Some(command)),
         };

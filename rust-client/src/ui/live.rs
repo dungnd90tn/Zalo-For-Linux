@@ -2916,6 +2916,8 @@ pub(in crate::ui) mod tests {
                     | "poll-hidden"
                     | "poll-vote"
                     | "poll-vote-multi"
+                    | "poll-vote-edit"
+                    | "poll-vote-withdraw"
                     | "poll-vote-unknown"
             )
         );
@@ -3890,6 +3892,8 @@ pub(in crate::ui) mod tests {
                 }
                 if media_mode.as_deref() == Some("files")
                     || media_mode.as_deref() == Some("poll-vote-multi")
+                    || media_mode.as_deref() == Some("poll-vote-edit")
+                    || media_mode.as_deref() == Some("poll-vote-withdraw")
                     || forward_scene.is_some()
                     || recall_scene.is_some()
                     || delete_scene.is_some()
@@ -3972,7 +3976,7 @@ pub(in crate::ui) mod tests {
                 false,
             )],
             "poll" | "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-multi"
-            | "poll-vote-unknown" => vec![(
+            | "poll-vote-edit" | "poll-vote-withdraw" | "poll-vote-unknown" => vec![(
                 MediaKind::Poll,
                 serde_json::json!({"params":{
                     "msg":{"vi":"Đã tạo bình chọn mới cho nhóm"},
@@ -4018,6 +4022,8 @@ pub(in crate::ui) mod tests {
                 | "poll-hidden"
                 | "poll-vote"
                 | "poll-vote-multi"
+                | "poll-vote-edit"
+                | "poll-vote-withdraw"
                 | "poll-vote-unknown"
                 | "files"
         ) {
@@ -4089,7 +4095,13 @@ pub(in crate::ui) mod tests {
         app.compact_list = false;
         if matches!(
             mode,
-            "poll-detail" | "poll-hidden" | "poll-vote" | "poll-vote-multi" | "poll-vote-unknown"
+            "poll-detail"
+                | "poll-hidden"
+                | "poll-vote"
+                | "poll-vote-multi"
+                | "poll-vote-edit"
+                | "poll-vote-withdraw"
+                | "poll-vote-unknown"
         ) {
             use crate::domain::poll::{PollDetails, PollOption};
             let group = app
@@ -4107,6 +4119,7 @@ pub(in crate::ui) mod tests {
                 privacy_revision: super::super::privacy::Privacy::fixture_ready().revision,
             };
             let counts_visible = mode == "poll-detail";
+            let editable = matches!(mode, "poll-vote-edit" | "poll-vote-withdraw");
             let options = [
                 ("Sáng thứ Hai", 2),
                 (
@@ -4120,8 +4133,8 @@ pub(in crate::ui) mod tests {
             .map(|(index, (text, votes))| PollOption {
                 option_id: index as u64 + 1,
                 text: text.into(),
-                votes: counts_visible.then_some(votes),
-                voted: false,
+                votes: (counts_visible || editable).then_some(votes),
+                voted: editable && index != 1,
             })
             .collect();
             let polls = &mut app.live.as_mut().unwrap().polls;
@@ -4130,14 +4143,17 @@ pub(in crate::ui) mod tests {
                 options,
                 closed: counts_visible,
                 anonymous: true,
-                allow_multi_choices: mode == "poll-vote-multi",
+                allow_multi_choices: mode == "poll-vote-multi" || editable,
                 can_vote: matches!(mode, "poll-vote" | "poll-vote-multi"),
-                joined: Some(false),
+                can_edit_vote: editable,
+                joined: Some(editable),
                 vote_pending: mode == "poll-vote-unknown",
             });
             match mode {
                 "poll-vote" => polls.fixture_choices(&[1]),
                 "poll-vote-multi" => polls.fixture_choices(&[1, 3]),
+                "poll-vote-edit" => polls.fixture_edit(&[2, 3]),
+                "poll-vote-withdraw" => polls.fixture_edit(&[]),
                 _ => {}
             }
         }
