@@ -79,14 +79,21 @@ The PC composer creates polls with an encrypted form POST to
 The V3 dialog supplies trimmed strings and a Boolean `pinAct`
 (N476577–476627 and `main-startup.171f144ab54f0da65752.js`, lines 29601–29624).
 Native supports 2–30 distinct options, a 200 UTF-16 unit question and
-120 UTF-16 units per option. It exposes multiple choice and anonymity.
-New polls use no expiration, pin, option additions or hidden vote preview.
+120 UTF-16 units per option. It exposes multiple choice, anonymity and
+closing-time presets. The desktop date picker passes `Date.getTime()`
+as the absolute Unix timestamp in milliseconds and uses `0` for no deadline
+(N476488–476529, N476622). Native preserves the selected timestamp through
+submission and checks it again immediately before dispatch. A loaded card
+displays a known future deadline and disables voting when that time arrives.
+Pinning at creation, option additions and hidden vote preview remain pending.
 A fresh roster verifies membership and a creator or admin role or the
 explicit numeric `lockCreatePoll: 0` setting (N152739–152755). A separate
 eligibility check confirms an ordinary visible group.
 
 Schema 29 reserves the normalized draft digest before dispatch, scoped to
-the account and group. An accepted response must contain a valid `poll_id`
+the account and group. A scheduled draft includes the exact deadline in
+its digest. Undated drafts retain the original digest across upgrades.
+An accepted response must contain a valid `poll_id`
 and match the group when provided. If the response is missing or cannot be
 correlated, the reservation stays in place across restart. The timeline adds
 the poll through the existing incoming notice path.

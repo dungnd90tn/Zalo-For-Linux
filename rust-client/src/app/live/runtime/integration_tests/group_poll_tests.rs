@@ -97,13 +97,16 @@ pub(super) fn respond(
         "/api/group/getmg-v2" => {
             assert!(headers.starts_with("POST "));
             assert_eq!(parameters(body), json!({"gridVerMap":"{\"22\":0}"}));
-            let locked = u8::from(matches!(reply, Reply::GroupPollCreate(CreateReply::Locked)));
+            let locked = u8::from(matches!(
+                reply,
+                Reply::GroupPollCreate(CreateReply::Locked, _)
+            ));
             json!({"gridInfoMap":{"22":{"groupId":"22","type":1,"creatorId":"33",
                 "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":[],
                 "setting":{"lockCreatePoll":locked}}}})
         }
         "/api/poll/create" => {
-            let Reply::GroupPollCreate(mode) = reply else {
+            let Reply::GroupPollCreate(mode, closes_at_ms) = reply else {
                 panic!("unexpected poll creation");
             };
             assert!(headers.starts_with("POST "));
@@ -114,7 +117,8 @@ pub(super) fn respond(
             assert_eq!(
                 parameters(body),
                 json!({"group_id":"22","question":"Chọn ngày nào?",
-                    "options":["Thứ bảy","Chủ nhật"],"expired_time":0,"pinAct":false,
+                    "options":["Thứ bảy","Chủ nhật"],"expired_time":closes_at_ms.unwrap_or(0),
+                    "pinAct":false,
                     "allow_multi_choices":true,"allow_add_new_option":false,
                     "is_hide_vote_preview":false,"is_anonymous":true,"poll_type":0,
                     "src":1,"imei":"native-fixture"})
@@ -212,17 +216,26 @@ fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
 async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never_resent() {
     use crate::{app::live::PollCreateOutcome, domain::poll::PollDraft};
 
-    for (mode, expected, sends) in [
+    let scheduled = Some(now_ms() + 60 * 60 * 1_000);
+    for (mode, closes_at_ms, expected, sends) in [
         (
             CreateReply::Accepted,
+            None,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
         ),
-        (CreateReply::Lost, PollCreateOutcome::Unknown, 1),
-        (CreateReply::WrongGroup, PollCreateOutcome::Unknown, 1),
-        (CreateReply::Locked, PollCreateOutcome::Unavailable, 0),
+        (
+            CreateReply::Accepted,
+            scheduled,
+            PollCreateOutcome::Accepted { poll_id: 92 },
+            2,
+        ),
+        (CreateReply::Lost, None, PollCreateOutcome::Unknown, 1),
+        (CreateReply::Lost, scheduled, PollCreateOutcome::Unknown, 1),
+        (CreateReply::WrongGroup, None, PollCreateOutcome::Unknown, 1),
+        (CreateReply::Locked, None, PollCreateOutcome::Unavailable, 0),
     ] {
-        let fixture = Fixture::new(Reply::GroupPollCreate(mode));
+        let fixture = Fixture::new(Reply::GroupPollCreate(mode, closes_at_ms));
         let session = session(&fixture);
         for restart in 0..2 {
             let (commands, requests) = mpsc::channel(16);
@@ -292,10 +305,17 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
                     if generation == 2 {
                         break;
                     }
-                    for (id, generation, privacy_revision, outcome) in [
-                        (1, 9, revision, PollCreateOutcome::Unavailable),
-                        (2, 1, revision - 1, PollCreateOutcome::Unavailable),
-                        (3, 1, revision, expected),
+                    for (id, generation, privacy_revision, deadline, outcome) in [
+                        (1, 9, revision, closes_at_ms, PollCreateOutcome::Unavailable),
+                        (
+                            2,
+                            1,
+                            revision - 1,
+                            closes_at_ms,
+                            PollCreateOutcome::Unavailable,
+                        ),
+                        (3, 1, revision, Some(1), PollCreateOutcome::Unavailable),
+                        (4, 1, revision, closes_at_ms, expected),
                     ] {
                         let draft = PollDraft {
                             question: if restart == 0 {
@@ -307,6 +327,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
                             options: vec![" Thứ bảy".into(), "Chủ nhật ".into()],
                             allow_multi_choices: true,
                             anonymous: true,
+                            closes_at_ms: deadline,
                         };
                         commands
                             .send(LiveCommand::CreatePoll {
@@ -355,7 +376,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
         assert_eq!(
             fixture.state.http_sends.load(Ordering::SeqCst),
             sends,
-            "mode {mode:?}"
+            "mode {mode:?}, deadline {closes_at_ms:?}"
         );
     }
 }

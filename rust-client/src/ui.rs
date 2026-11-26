@@ -2317,7 +2317,7 @@ impl eframe::App for NativeApp {
             self.sync_delete_for_me();
             self.sync_groups(ctx);
             self.sync_group_pins();
-            self.sync_polls();
+            self.sync_polls(ctx);
             self.sync_poll_create();
             self.sync_remote_history();
         }

@@ -8,6 +8,23 @@ use crate::{
     },
 };
 use eframe::egui::{self, RichText};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub(super) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+pub(super) fn deadline_label(milliseconds: i64) -> String {
+    format!(
+        "{} · {}",
+        super::clock_label(milliseconds),
+        super::date_label(milliseconds)
+    )
+}
 
 #[derive(Default)]
 pub(super) struct Polls {
@@ -187,6 +204,28 @@ fn poll_id(scope: &Scope, message: &Message) -> Option<u64> {
 const LOAD_FAILED: &str = "Chưa tải được bình chọn. Bạn có thể thử lại.";
 
 impl Polls {
+    fn update_deadline(&mut self, ctx: &egui::Context, now_ms: i64) {
+        let Some(view) = &mut self.view else { return };
+        let detail = match &mut view.state {
+            ViewState::Loaded(detail) | ViewState::Refreshing(detail) => detail,
+            _ => return,
+        };
+        let Some(deadline) = detail.closes_at_ms.filter(|_| !detail.closed) else {
+            return;
+        };
+        if deadline > now_ms {
+            let remaining = (deadline - now_ms).min(60_000) as u64;
+            ctx.request_repaint_after(Duration::from_millis(remaining));
+            return;
+        }
+        detail.closed = true;
+        detail.can_vote = false;
+        detail.can_edit_vote = false;
+        if matches!(view.vote, VoteState::Chosen(_) | VoteState::Editing { .. }) {
+            view.vote = VoteState::Ready;
+        }
+    }
+
     pub(super) fn available(&self) -> bool {
         self.available
     }
@@ -530,7 +569,12 @@ impl Access<'_> {
             _ => return,
         };
         let selected = view.vote.selected();
-        if !view.vote.can_choose(detail) || (!detail.allow_multi_choices && selected.len() > 1) {
+        if detail
+            .closes_at_ms
+            .is_some_and(|deadline| deadline <= now_ms())
+            || !view.vote.can_choose(detail)
+            || (!detail.allow_multi_choices && selected.len() > 1)
+        {
             return;
         }
         let choices: Vec<_> = detail
@@ -752,10 +796,13 @@ impl NativeApp {
         self.group_pin_scope(state)
     }
 
-    pub(super) fn sync_polls(&mut self) {
+    pub(super) fn sync_polls(&mut self, ctx: &egui::Context) {
         let scope = self.live.as_ref().and_then(|state| self.poll_scope(state));
         if let Some(state) = &mut self.live {
             state.polls.sync(scope.as_ref(), &self.model.messages);
+            if state.polls.view.is_some() {
+                state.polls.update_deadline(ctx, now_ms());
+            }
         }
     }
 }
@@ -817,6 +864,7 @@ mod tests {
                 },
             ],
             closed: true,
+            closes_at_ms: None,
             anonymous: true,
             allow_multi_choices: false,
             can_vote: false,
@@ -824,6 +872,32 @@ mod tests {
             joined: None,
             vote_pending: false,
         }
+    }
+
+    #[test]
+    fn reaching_deadline_closes_an_open_card_without_resubmitting_a_vote() {
+        let mut polls = Polls::default();
+        let mut detail = details();
+        detail.closed = false;
+        detail.joined = Some(false);
+        detail.can_vote = true;
+        detail.closes_at_ms = Some(1_000);
+        polls.fixture(scope(), &message(), detail);
+        polls.fixture_choices(&[1]);
+        let ctx = egui::Context::default();
+        polls.update_deadline(&ctx, 999);
+        assert!(matches!(
+            &polls.view.as_ref().unwrap().state,
+            ViewState::Loaded(detail) if !detail.closed && detail.can_vote
+        ));
+        polls.update_deadline(&ctx, 1_000);
+        let view = polls.view.as_ref().unwrap();
+        assert!(matches!(
+            &view.state,
+            ViewState::Loaded(detail) if detail.closed && !detail.can_vote && !detail.can_edit_vote
+        ));
+        assert!(matches!(view.vote, VoteState::Ready));
+        assert!(!polls.wants_refresh());
     }
 
     fn reply(scope: &Scope, message_id: &str, poll_id: u64) -> LiveEvent {

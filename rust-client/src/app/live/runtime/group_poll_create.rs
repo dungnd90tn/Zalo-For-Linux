@@ -59,6 +59,9 @@ impl Task {
             return Ok(PollCreateOutcome::Unavailable);
         }
 
+        if !draft.deadline_is_future(now_ms()) {
+            return Ok(PollCreateOutcome::Unavailable);
+        }
         let parameters = poll::create_parameters(&target, &draft, self.session.imei())?;
         let (url, body) = group_roster::prepare_post(
             &self.session,
@@ -93,6 +96,7 @@ impl Task {
         if !self.ordinary_group().await
             || !self.permits()
             || !membership.allows_poll_creation(group, account)
+            || !draft.deadline_is_future(now_ms())
         {
             self.release(digest).await?;
             return Ok(PollCreateOutcome::Unavailable);
@@ -228,6 +232,7 @@ impl Creations {
         let allowed = request_id > 0
             && selected
             && self.active.is_none()
+            && draft.deadline_is_future(now_ms())
             && request.group.permits(&events.privacy)
             && request.group.target().is_ok()
             && root_for(session, poll::SERVICE).is_ok();

@@ -17,6 +17,8 @@ pub struct PollDraft {
     pub options: Vec<String>,
     pub allow_multi_choices: bool,
     pub anonymous: bool,
+    /// Absolute Unix time in milliseconds. An absent deadline leaves the poll open.
+    pub closes_at_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for PollDraft {
@@ -26,7 +28,16 @@ impl std::fmt::Debug for PollDraft {
 }
 
 impl PollDraft {
+    pub fn deadline_is_future(&self, now_ms: i64) -> bool {
+        self.closes_at_ms
+            .is_none_or(|deadline| valid_deadline(deadline) && deadline > now_ms)
+    }
+
     pub fn validated(&self) -> Result<Self> {
+        ensure!(
+            self.closes_at_ms.is_none_or(valid_deadline),
+            "Invalid poll closing timestamp"
+        );
         let question = self.question.trim();
         ensure!(
             valid_text(question, MAX_POLL_QUESTION_BYTES)
@@ -51,6 +62,7 @@ impl PollDraft {
             options,
             allow_multi_choices: self.allow_multi_choices,
             anonymous: self.anonymous,
+            closes_at_ms: self.closes_at_ms,
         })
     }
 
@@ -59,7 +71,13 @@ impl PollDraft {
         use sha2::{Digest, Sha256};
 
         let mut hash = Sha256::new();
-        hash.update(b"zalo-native/poll-create/v1\0");
+        if let Some(deadline) = self.closes_at_ms {
+            hash.update(b"zalo-native/poll-create/deadline/v1\0");
+            hash.update(deadline.to_be_bytes());
+        } else {
+            // Profiles may still hold an unresolved request using the original digest.
+            hash.update(b"zalo-native/poll-create/v1\0");
+        }
         hash.update([u8::from(self.allow_multi_choices), u8::from(self.anonymous)]);
         for text in std::iter::once(&self.question).chain(&self.options) {
             hash.update((text.len() as u64).to_be_bytes());
@@ -74,6 +92,7 @@ pub struct PollDetails {
     pub question: String,
     pub options: Vec<PollOption>,
     pub closed: bool,
+    pub closes_at_ms: Option<i64>,
     pub anonymous: bool,
     pub allow_multi_choices: bool,
     pub can_vote: bool,
@@ -159,6 +178,7 @@ impl PollDetails {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             valid_text(&self.question, MAX_POLL_QUESTION_BYTES)
+                && self.closes_at_ms.is_none_or(valid_deadline)
                 && (2..=MAX_POLL_OPTIONS).contains(&self.options.len())
                 && self.options.iter().all(|option| {
                     (1..=MAX_POLL_ID).contains(&option.option_id)
@@ -178,6 +198,10 @@ impl PollDetails {
         );
         Ok(())
     }
+}
+
+fn valid_deadline(deadline: i64) -> bool {
+    (1..=MAX_POLL_ID as i64).contains(&deadline)
 }
 
 fn valid_text(text: &str, max: usize) -> bool {

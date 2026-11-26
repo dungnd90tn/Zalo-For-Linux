@@ -2009,6 +2009,23 @@ tests, and strict all-target Clippy passed.
 Real-account creation and delivery of the resulting system notice remain
 to be verified.
 
+### Scheduling a poll to close
+
+The synthetic TLS/WSS creation fixture checks `0` for no deadline, the
+exact scheduled timestamp, rejection of an elapsed timestamp, and
+duplicate suppression across restart. A regression test pins the previous
+digest for unscheduled drafts. The database stays at schema 29.
+
+The compact egui tests exercise selecting a preset, closing and reopening,
+blocking a deadline that has passed, selecting the same preset again and
+submitting the corresponding absolute time. The card test crosses its
+deadline with a choice selected and verifies that voting stops locally.
+X11 scenes with `ZALO_UI_FIXTURE_POLL_DEADLINE=1` were reviewed at 1200×780
+and 640×480 in Light and Dark, including the deadline line after scrolling
+to the top of the compact card. The all-feature suite passed 927 tests and
+strict Clippy. Release smoke passed with schema 29. Real-account closing
+remains unverified.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

@@ -26,7 +26,7 @@ pub(crate) fn create_parameters(
         "group_id": target.remote_id,
         "question": draft.question,
         "options": draft.options,
-        "expired_time": 0,
+        "expired_time": draft.closes_at_ms.unwrap_or(0),
         "allow_multi_choices": draft.allow_multi_choices,
         "allow_add_new_option": false,
         "is_anonymous": draft.anonymous,
@@ -230,17 +230,19 @@ pub(crate) fn detail(
             voted: voted == Ok(Some(true)),
         });
     }
-    let closed = optional_flag(data, "closed")?.ok_or(WireError::Invalid)?;
+    let expiry = expiry(payload);
+    let closes_at_ms = expiry.filter(|&deadline| deadline > 0);
+    let closed = optional_flag(data, "closed")?.ok_or(WireError::Invalid)?
+        || closes_at_ms.is_some_and(|deadline| deadline <= now_ms);
+    let is_open = !closed && current(expiry, now_ms);
     let multi_choice = optional_flag(data, "allow_multi_choices").ok().flatten();
-    let can_vote = !closed
-        && current(expiry(payload), now_ms)
+    let can_vote = is_open
         && joined == Some(false)
         && multi_choice.is_some()
         && valid_vote_flags
         && !options.iter().any(|option| option.voted);
     let selected = options.iter().filter(|option| option.voted).count();
-    let can_edit_vote = !closed
-        && current(expiry(payload), now_ms)
+    let can_edit_vote = is_open
         && joined == Some(true)
         && hidden == Some(false)
         && (multi_choice == Some(true) && selected > 0
@@ -249,6 +251,7 @@ pub(crate) fn detail(
     let detail = PollDetails {
         question: data["question"].as_str().ok_or(WireError::Invalid)?.into(),
         closed,
+        closes_at_ms,
         anonymous: optional_flag(data, "is_anonymous")?.ok_or(WireError::Invalid)?,
         allow_multi_choices: multi_choice == Some(true),
         can_edit_vote,
@@ -272,6 +275,7 @@ mod tests {
             options: vec![" Một ".into(), "Hai".into()],
             allow_multi_choices: true,
             anonymous: false,
+            closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();
         let canonical = draft.validated().unwrap();
@@ -279,6 +283,7 @@ mod tests {
         let request = create_parameters(&target, &draft, "device").unwrap();
         assert_eq!(request["question"], canonical.question);
         assert_eq!(request["options"], json!(["Một", "Hai"]));
+        assert_eq!(request["expired_time"], 0);
         draft.question.push('a');
         assert!(draft.validated().is_err());
         draft.question = "Chọn".into();
@@ -302,6 +307,50 @@ mod tests {
         for invalid in [json!(0), json!(71.5), json!(MAX_POLL_ID + 1), json!(null)] {
             reply["data"]["poll_id"] = invalid;
             assert_eq!(created_id(&reply, &target), Err(WireError::Invalid));
+        }
+    }
+
+    #[test]
+    fn poll_creation_deadline_preserves_legacy_guard_and_sends_exact_milliseconds() {
+        let mut draft = PollDraft {
+            question: "Chọn".into(),
+            options: vec!["Một".into(), "Hai".into()],
+            allow_multi_choices: true,
+            anonymous: false,
+            closes_at_ms: None,
+        };
+        let target = Target::from_thread("g:22").unwrap();
+        let now_ms = 1_799_991_234_567;
+        assert!(draft.deadline_is_future(now_ms));
+        let legacy_digest = draft.digest();
+        assert_eq!(
+            legacy_digest,
+            [
+                0xd9, 0xce, 0xc4, 0xe2, 0x08, 0x84, 0xb7, 0x43, 0x13, 0x1b, 0x1d, 0xfb, 0xba, 0x03,
+                0xc9, 0x5c, 0x98, 0xd7, 0xed, 0x90, 0xbd, 0x51, 0x68, 0x50, 0x58, 0x27, 0xcf, 0x8a,
+                0x4f, 0xe7, 0xa0, 0xc3,
+            ]
+        );
+
+        let closes_at_ms = now_ms + 15 * 60_000;
+        draft.closes_at_ms = Some(closes_at_ms);
+        let request = create_parameters(&target, &draft, "device").unwrap();
+        assert_eq!(request["expired_time"], closes_at_ms);
+        assert!(draft.deadline_is_future(closes_at_ms - 1));
+        assert!(!draft.deadline_is_future(closes_at_ms));
+        assert!(!draft.deadline_is_future(closes_at_ms + 1));
+        let scheduled_digest = draft.digest();
+        assert_ne!(scheduled_digest, legacy_digest);
+        draft.closes_at_ms = Some(closes_at_ms + 1);
+        assert_ne!(scheduled_digest, draft.digest());
+
+        for invalid in [-1, 0, MAX_POLL_ID as i64 + 1] {
+            draft.closes_at_ms = Some(invalid);
+            assert!(!draft.deadline_is_future(-2));
+            assert_eq!(
+                create_parameters(&target, &draft, "device"),
+                Err(WireError::Invalid)
+            );
         }
     }
 
@@ -406,7 +455,10 @@ mod tests {
     fn first_vote_requires_explicit_open_choice_mode_and_unjoined_fields() {
         let group = Target::from_thread("g:22").unwrap();
         let mut response = payload();
-        assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
+        let unspecified = detail(&response, &group, 91, 100).unwrap();
+        assert!(!unspecified.can_vote);
+        assert!(!unspecified.closed);
+        assert_eq!(unspecified.closes_at_ms, None);
         response["data"]["expired_time"] = json!(0);
         assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
         for multi in [false, true] {
@@ -416,14 +468,26 @@ mod tests {
                 let available = detail(&response, &group, 91, 100).unwrap();
                 assert!(available.can_vote);
                 assert_eq!(available.allow_multi_choices, multi);
+                assert_eq!(available.closes_at_ms, (expiry > 0).then_some(expiry));
+                assert!(!available.closed);
             }
         }
         response["data"]["allow_multi_choices"] = json!("true");
         assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
         response["data"]["allow_multi_choices"] = json!(true);
         response["data"]["expired_time"] = json!(100);
-        assert!(!detail(&response, &group, 91, 100).unwrap().can_vote);
+        let expired = detail(&response, &group, 91, 100).unwrap();
+        assert!(!expired.can_vote);
+        assert!(expired.closed);
+        assert_eq!(expired.closes_at_ms, Some(100));
+        response["data"]["expired_time"] = json!(101);
+        response["data"]["closed"] = json!(true);
+        let closed_early = detail(&response, &group, 91, 100).unwrap();
+        assert!(!closed_early.can_vote);
+        assert!(closed_early.closed);
+        assert_eq!(closed_early.closes_at_ms, Some(101));
         response["data"]["expired_time"] = json!(0);
+        response["data"]["closed"] = json!(false);
         response["data"]["options"][0]["voted"] = json!(true);
         let detail = detail(&response, &group, 91, 100).unwrap();
         assert!(!detail.can_vote);

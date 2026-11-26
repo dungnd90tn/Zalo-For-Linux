@@ -493,6 +493,15 @@ fn poll_card(
             super::polls::metadata(ui, privacy);
         }
     }
+    if let Some(deadline) = detail
+        .filter(|detail| !detail.closed)
+        .and_then(|detail| detail.closes_at_ms)
+    {
+        super::polls::metadata(
+            ui,
+            &format!("Đóng lúc {}", super::polls::deadline_label(deadline)),
+        );
+    }
     if let Some(access) = access.as_mut() {
         access.options(ui, message);
     }

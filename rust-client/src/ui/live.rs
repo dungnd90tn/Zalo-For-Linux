@@ -4196,6 +4196,8 @@ pub(in crate::ui) mod tests {
                 question: "Mọi người muốn tổ chức buổi trao đổi kế hoạch vào thời gian nào trong tuần tới?".into(),
                 options,
                 closed: counts_visible,
+                closes_at_ms: std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE")
+                    .map(|_| 1_900_000_000_000),
                 anonymous: true,
                 allow_multi_choices: mode == "poll-vote-multi" || editable,
                 can_vote: matches!(mode, "poll-vote" | "poll-vote-multi"),
