@@ -97,6 +97,10 @@ pub enum Icon {
     Image,
     Paperclip,
     #[cfg(feature = "messaging")]
+    Poll,
+    #[cfg(feature = "messaging")]
+    Close,
+    #[cfg(feature = "messaging")]
     Mic,
     #[cfg(feature = "messaging")]
     Play,
@@ -121,6 +125,10 @@ pub fn icon(ui: &Ui, rect: Rect, kind: Icon, color: Color32) {
         Icon::Sticker => "fa-chatbar-sticker",
         Icon::Image => "fa-chatbar-photo",
         Icon::Paperclip => "fa-chatbar-attach",
+        #[cfg(feature = "messaging")]
+        Icon::Poll => "fa-chatbar-icon-poll",
+        #[cfg(feature = "messaging")]
+        Icon::Close => "fa-close_24",
         #[cfg(feature = "messaging")]
         Icon::Mic => "fa-Mic_24_Line",
         #[cfg(feature = "messaging")]

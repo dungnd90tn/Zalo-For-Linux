@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 def require(condition, message):
     if not condition:
@@ -63,6 +63,14 @@ def main():
             originals = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
         require((count, accounts, threads) == (19, 1, 6), "repeated demo startup changed seeded message identity/count")
         require(len(originals) == 3, "legacy demo messages disappeared")
+        with sqlite3.connect(data / "messages.sqlite3") as conn:
+            conn.executescript("DROP TABLE poll_creation_guards; PRAGMA user_version=28;")
+            conn.execute("INSERT INTO poll_vote_changes VALUES ('11',9,'g:21','801',zeroblob(32))")
+        require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 28 upgrade lost demo history")
+        with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
+            require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 28")
+            require(conn.execute("SELECT count(*) FROM poll_creation_guards").fetchone()[0] == 0, "schema upgrade created an unintended poll creation guard")
+            require(conn.execute("SELECT * FROM poll_vote_changes").fetchall() == [("11", 9, "g:21", "801", bytes(32))], "schema upgrade changed the existing vote change guard")
         with sqlite3.connect(data / "messages.sqlite3") as conn:
             conn.executescript("DROP TABLE poll_vote_changes; PRAGMA user_version=27;")
             conn.execute("INSERT INTO poll_vote_guards VALUES ('11',9,'g:21','801',1)")

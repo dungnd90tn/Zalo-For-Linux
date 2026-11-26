@@ -225,6 +225,13 @@ pub enum PollVoteOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollCreateOutcome {
+    Accepted { poll_id: u64 },
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickerOutcome {
     Accepted,
     Rejected,
@@ -342,6 +349,13 @@ pub enum LiveCommand {
         poll_id: u64,
         choices: Vec<(u64, String)>,
         previous: Option<Vec<(u64, String)>>,
+    },
+    CreatePoll {
+        request_id: u64,
+        generation: u64,
+        thread: String,
+        privacy_revision: u64,
+        draft: crate::domain::poll::PollDraft,
     },
     Forward {
         request_id: u64,
@@ -689,6 +703,14 @@ pub enum LiveEvent {
         outcome: PollVoteOutcome,
         detail: Option<crate::domain::poll::PollDetails>,
     },
+    PollCreated {
+        account_id: String,
+        request_id: u64,
+        generation: u64,
+        thread: String,
+        privacy_revision: u64,
+        outcome: PollCreateOutcome,
+    },
     Recalled {
         account_id: String,
         thread: String,
@@ -992,6 +1014,7 @@ impl LiveEvent {
             | Self::PollNoticeChanged { account_id, .. }
             | Self::PollDetail { account_id, .. }
             | Self::PollVoteFinished { account_id, .. }
+            | Self::PollCreated { account_id, .. }
             | Self::Recalled { account_id, .. }
             | Self::ForwardFinished { account_id, .. }
             | Self::ForwardBatchFinished { account_id, .. }
@@ -1315,6 +1338,17 @@ impl LiveWorker {
                                 && (choices.is_empty() || valid_choices(choices))
                         }
                     }
+            }
+            LiveCommand::CreatePoll {
+                request_id,
+                thread,
+                draft,
+                ..
+            } => {
+                *request_id > 0
+                    && Target::from_thread(thread)
+                        .is_ok_and(|target| target.kind == ThreadKind::Group)
+                    && draft.validated().is_ok()
             }
             LiveCommand::Forward {
                 request_id,
@@ -2514,6 +2548,7 @@ impl super::Model {
             | LiveEvent::PollNoticeChanged { .. }
             | LiveEvent::PollDetail { .. }
             | LiveEvent::PollVoteFinished { .. }
+            | LiveEvent::PollCreated { .. }
             | LiveEvent::RecallFinished { .. }
             | LiveEvent::DeleteForMeCapability { .. }
             | LiveEvent::DeleteForMeFinished { .. }

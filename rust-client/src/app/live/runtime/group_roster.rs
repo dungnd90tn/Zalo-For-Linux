@@ -44,6 +44,10 @@ impl Proof {
     pub(super) fn allows_forward_source(&self, request: &Request, account: &str) -> bool {
         self.applies(request, account) && self.roster.fits_forwarding_group()
     }
+
+    pub(super) fn allows_poll_creation(&self, request: &Request, account: &str) -> bool {
+        self.applies(request, account) && self.roster.can_create_poll
+    }
 }
 
 impl Request {
@@ -80,6 +84,20 @@ pub(super) async fn post(
     path: &str,
     parameters: Value,
 ) -> Result<Value> {
+    let (url, body) = prepare_post(session, service, path, parameters)?;
+    tokio::time::timeout(
+        DEADLINE,
+        authenticated_request(client, session, url, Some(body)),
+    )
+    .await?
+}
+
+pub(super) fn prepare_post(
+    session: &VerifiedSession,
+    service: &str,
+    path: &str,
+    parameters: Value,
+) -> Result<(Url, String)> {
     let mut url = root_for(session, service)?;
     wire::validate_origin(&url, "https")?;
     url.set_path(path);
@@ -90,11 +108,7 @@ pub(super) async fn post(
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("params", &cipher)
         .finish();
-    tokio::time::timeout(
-        DEADLINE,
-        authenticated_request(client, session, url, Some(body)),
-    )
-    .await?
+    Ok((url, body))
 }
 
 pub(super) async fn load_page(

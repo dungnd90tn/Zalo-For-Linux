@@ -73,7 +73,23 @@ authenticated `601/0` control as a refresh hint for the open card. A hint
 conveys the group and poll IDs. The existing scoped detail request verifies
 membership and privacy before replacing data. The card defers refresh during
 selection, editing and submission, and keeps its last detail on read failure.
-Creation remains a separate flow.
+
+The PC composer creates polls with an encrypted form POST to
+`/api/poll/create` and `src: 1` (N50395, N401111–401124).
+The V3 dialog supplies trimmed strings and a Boolean `pinAct`
+(N476577–476627 and `main-startup.171f144ab54f0da65752.js`, lines 29601–29624).
+Native supports 2–30 distinct options, a 200 UTF-16 unit question and
+120 UTF-16 units per option. It exposes multiple choice and anonymity.
+New polls use no expiration, pin, option additions or hidden vote preview.
+A fresh roster verifies membership and a creator or admin role or the
+explicit numeric `lockCreatePoll: 0` setting (N152739–152755). A separate
+eligibility check confirms an ordinary visible group.
+
+Schema 29 reserves the normalized draft digest before dispatch, scoped to
+the account and group. An accepted response must contain a valid `poll_id`
+and match the group when provided. If the response is missing or cannot be
+correlated, the reservation stays in place across restart. The timeline adds
+the poll through the existing incoming notice path.
 
 `share.file` maps to the original file type. Its card reads `content.title`,
 `content.href` and string/object `params.fileSize`, `fileExt`, `fType`; `fType=2`

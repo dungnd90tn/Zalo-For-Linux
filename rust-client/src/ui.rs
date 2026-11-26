@@ -48,6 +48,8 @@ mod modal_tests;
 #[cfg(feature = "messaging")]
 mod photos;
 #[cfg(feature = "messaging")]
+mod poll_create;
+#[cfg(feature = "messaging")]
 mod polls;
 #[cfg(feature = "messaging")]
 mod privacy;
@@ -258,6 +260,7 @@ impl NativeApp {
                 || state.recall.is_open()
                 || state.delete_for_me.is_open()
                 || state.groups.is_open()
+                || state.poll_create.is_open()
             {
                 return true;
             }
@@ -1383,8 +1386,16 @@ impl NativeApp {
                             auth_generation,
                         );
                     }
+                    #[cfg(feature = "messaging")]
+                    let shown_poll = self.poll_create_button(ui, enabled);
+                    #[cfg(not(feature = "messaging"))]
+                    let shown_poll = false;
                     let shortcut_hint_min_width = if cfg!(feature = "messaging") {
-                        535.0
+                        if shown_poll {
+                            587.0
+                        } else {
+                            535.0
+                        }
                     } else {
                         480.0
                     };
@@ -2307,6 +2318,7 @@ impl eframe::App for NativeApp {
             self.sync_groups(ctx);
             self.sync_group_pins();
             self.sync_polls();
+            self.sync_poll_create();
             self.sync_remote_history();
         }
         self.update_modal_input(ctx);
@@ -2344,6 +2356,7 @@ impl eframe::App for NativeApp {
             self.show_recall_confirmation(ctx);
             self.show_delete_for_me(ctx);
             self.show_group_dialogs(ctx);
+            self.show_poll_create(ctx);
             self.sync_reactions(ctx);
             self.finish_attention_frame(ctx);
         }

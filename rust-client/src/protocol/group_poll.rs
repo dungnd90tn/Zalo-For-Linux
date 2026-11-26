@@ -1,8 +1,8 @@
 //! Group poll transport and privacy-scoped detail projection.
 use super::messaging::{self as wire, Target, ThreadKind, WireError};
 use crate::domain::poll::{
-    notice_id, vote_selection_digest, PollDetails, PollOption, MAX_POLL_ID, MAX_POLL_NOTICE_BYTES,
-    MAX_POLL_OPTIONS,
+    notice_id, vote_selection_digest, PollDetails, PollDraft, PollOption, MAX_POLL_ID,
+    MAX_POLL_NOTICE_BYTES, MAX_POLL_OPTIONS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -10,6 +10,47 @@ use std::collections::{BTreeSet, HashSet};
 pub(crate) const SERVICE: &str = "group_poll";
 pub(crate) const PATH: &str = "/api/poll/detail";
 pub(crate) const VOTE_PATH: &str = "/api/poll/vote";
+pub(crate) const CREATE_PATH: &str = "/api/poll/create";
+
+pub(crate) fn create_parameters(
+    target: &Target,
+    draft: &PollDraft,
+    imei: &str,
+) -> Result<Value, WireError> {
+    if target.kind != ThreadKind::Group || imei.is_empty() || imei.len() > 256 {
+        return Err(WireError::Invalid);
+    }
+    wire::numeric_id(&target.remote_id)?;
+    let draft = draft.validated().map_err(|_| WireError::Invalid)?;
+    Ok(json!({
+        "group_id": target.remote_id,
+        "question": draft.question,
+        "options": draft.options,
+        "expired_time": 0,
+        "allow_multi_choices": draft.allow_multi_choices,
+        "allow_add_new_option": false,
+        "is_anonymous": draft.anonymous,
+        "is_hide_vote_preview": false,
+        "pinAct": false,
+        "poll_type": 0,
+        "src": 1,
+        "imei": imei,
+    }))
+}
+
+pub(crate) fn created_id(payload: &Value, target: &Target) -> Result<u64, WireError> {
+    if target.kind != ThreadKind::Group {
+        return Err(WireError::Invalid);
+    }
+    wire::service_code(payload)?;
+    let data = &payload["data"];
+    if let Some(group) = data.get("group_id") {
+        if wire::id_string(group)? != target.remote_id {
+            return Err(WireError::Invalid);
+        }
+    }
+    exact_id(&data["poll_id"])
+}
 
 /// Poll entries from PC push controls are refresh hints, independent of message storage.
 pub(crate) fn control_hints(payload: &Value) -> BTreeSet<(String, u64)> {
@@ -223,6 +264,46 @@ pub(crate) fn detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_creation_draft_uses_source_input_limits_and_exact_reply_scope() {
+        let mut draft = PollDraft {
+            question: format!(" {} ", "😀".repeat(100)),
+            options: vec![" Một ".into(), "Hai".into()],
+            allow_multi_choices: true,
+            anonymous: false,
+        };
+        let target = Target::from_thread("g:22").unwrap();
+        let canonical = draft.validated().unwrap();
+        assert_eq!(canonical.options, ["Một", "Hai"]);
+        let request = create_parameters(&target, &draft, "device").unwrap();
+        assert_eq!(request["question"], canonical.question);
+        assert_eq!(request["options"], json!(["Một", "Hai"]));
+        draft.question.push('a');
+        assert!(draft.validated().is_err());
+        draft.question = "Chọn".into();
+        draft.options[1] = "Một".into();
+        assert!(draft.validated().is_err());
+        draft.options[1] = "😀".repeat(60);
+        assert!(draft.validated().is_ok());
+        draft.options[1].push('a');
+        assert!(draft.validated().is_err());
+        assert!(!format!("{canonical:?}").contains("Một"));
+
+        let mut reply = json!({"error_code":0,"data":{"poll_id":"71"}});
+        assert_eq!(created_id(&reply, &target), Ok(71));
+        reply["data"]["group_id"] = json!(22);
+        assert_eq!(created_id(&reply, &target), Ok(71));
+        for invalid in [json!(23), json!(null), json!("g:22")] {
+            reply["data"]["group_id"] = invalid;
+            assert_eq!(created_id(&reply, &target), Err(WireError::Invalid));
+        }
+        reply["data"]["group_id"] = json!("22");
+        for invalid in [json!(0), json!(71.5), json!(MAX_POLL_ID + 1), json!(null)] {
+            reply["data"]["poll_id"] = invalid;
+            assert_eq!(created_id(&reply, &target), Err(WireError::Invalid));
+        }
+    }
 
     fn poll_control(group_id: Value, action: &str, params: Value) -> Value {
         json!({"content":{"act_type":"poll","idTo":group_id,"content":{

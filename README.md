@@ -41,6 +41,8 @@ Trong bản đang phát triển, với bình chọn đang mở và công khai k�
 
 Thẻ bình chọn đang mở tự tải lại khi nhận thông báo khớp từ Zalo. Ứng dụng đợi thao tác chọn, sửa hoặc gửi phiếu kết thúc rồi mới cập nhật.
 
+Trong bản đang phát triển, dùng biểu tượng **Tạo bình chọn** trên thanh soạn tin của nhóm để nhập câu hỏi và từ 2 đến 30 phương án. Có thể bật chọn nhiều hoặc ẩn danh. Zalo kiểm tra quyền tạo bình chọn trong nhóm. Nếu ứng dụng báo chưa rõ kết quả, hãy kiểm tra tin nhắn trong nhóm. Ứng dụng chặn gửi lại cùng một nội dung qua cả lần mở lại.
+
 ## Ảnh chụp giao diện
 
 Các ảnh dưới đây là **ảnh giả lập**: chụp từ chế độ `--demo` với hội thoại tự tạo, không có tài khoản hay tin nhắn thật. Ảnh lấy từ chính cửa sổ ứng dụng (xem [VALIDATION.md](rust-client/VALIDATION.md) để tái tạo).
@@ -188,7 +190,7 @@ Sau mỗi lần biên dịch bản mới, chạy lại trình cài đặt để 
 | Nội dung | Gửi ảnh gốc ngoài phạm vi JPEG hiện tại, gửi nhiều tệp, tin thoại mã hóa, tiếp tục lượt tải dở và các mẫu thẻ OA còn lại |
 | Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp ảnh/tệp, thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
 | Quản lý nhóm | Tạo nhóm, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
-| Bình chọn và tìm kiếm | Tạo bình chọn, chọn nhiều phương án, đổi hoặc rút phiếu, cập nhật kết quả tự động, xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
+| Bình chọn và tìm kiếm | Hẹn giờ đóng, ghim hoặc cho thành viên thêm phương án khi tạo bình chọn, xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
 | Tích hợp Linux | Khay hệ thống, thông báo sau khi thoát hẳn, chụp màn hình và kiểm tra trên nhiều môi trường desktop |
 | Đăng nhập và mã hóa | Đăng nhập số điện thoại và nhắn tin Signal/E2EE trong bản sử dụng thực tế |
 | Phân phối | Kho `apt`/`dnf` và cập nhật tự động (đã có gói `.deb`/`.rpm` cài thủ công), nhập bản sao lưu/lịch sử |

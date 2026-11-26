@@ -28,7 +28,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn group_id<'a>(account: &str, thread: &'a str) -> Option<&'a str> {
+pub(super) fn group_id<'a>(account: &str, thread: &'a str) -> Option<&'a str> {
     use crate::domain::reply::valid_source_id;
     thread
         .strip_prefix("g:")

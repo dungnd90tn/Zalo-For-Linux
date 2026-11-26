@@ -5,9 +5,69 @@ use serde_json::Value;
 pub const MAX_POLL_OPTIONS: usize = 30;
 pub const MAX_POLL_QUESTION_BYTES: usize = 1024;
 pub const MAX_POLL_OPTION_BYTES: usize = 512;
+pub const MAX_POLL_DRAFT_QUESTION_UTF16: usize = 200;
+pub const MAX_POLL_DRAFT_OPTION_UTF16: usize = 120;
 pub const MAX_POLL_ID: u64 = 9_007_199_254_740_991;
 // A notice remains displayable as a summary when its source exceeds this lookup limit.
 pub(crate) const MAX_POLL_NOTICE_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PollDraft {
+    pub question: String,
+    pub options: Vec<String>,
+    pub allow_multi_choices: bool,
+    pub anonymous: bool,
+}
+
+impl std::fmt::Debug for PollDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PollDraft").finish_non_exhaustive()
+    }
+}
+
+impl PollDraft {
+    pub fn validated(&self) -> Result<Self> {
+        let question = self.question.trim();
+        ensure!(
+            valid_text(question, MAX_POLL_QUESTION_BYTES)
+                && question.encode_utf16().count() <= MAX_POLL_DRAFT_QUESTION_UTF16
+                && (2..=MAX_POLL_OPTIONS).contains(&self.options.len()),
+            "Invalid poll draft"
+        );
+        let mut seen = std::collections::HashSet::with_capacity(self.options.len());
+        let mut options = Vec::with_capacity(self.options.len());
+        for option in &self.options {
+            let option = option.trim();
+            ensure!(
+                valid_text(option, MAX_POLL_OPTION_BYTES)
+                    && option.encode_utf16().count() <= MAX_POLL_DRAFT_OPTION_UTF16
+                    && seen.insert(option),
+                "Invalid poll option"
+            );
+            options.push(option.to_owned());
+        }
+        Ok(Self {
+            question: question.to_owned(),
+            options,
+            allow_multi_choices: self.allow_multi_choices,
+            anonymous: self.anonymous,
+        })
+    }
+
+    #[cfg(feature = "messaging")]
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+
+        let mut hash = Sha256::new();
+        hash.update(b"zalo-native/poll-create/v1\0");
+        hash.update([u8::from(self.allow_multi_choices), u8::from(self.anonymous)]);
+        for text in std::iter::once(&self.question).chain(&self.options) {
+            hash.update((text.len() as u64).to_be_bytes());
+            hash.update(text.as_bytes());
+        }
+        hash.finalize().into()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollDetails {

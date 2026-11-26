@@ -417,6 +417,7 @@ impl Privacy {
             | LiveEvent::GroupPinFinished { thread, .. }
             | LiveEvent::PollNoticeChanged { thread, .. }
             | LiveEvent::PollDetail { thread, .. }
+            | LiveEvent::PollCreated { thread, .. }
             | LiveEvent::PollVoteFinished { thread, .. } => {
                 if !self.list_visible(thread) {
                     return None;
@@ -517,6 +518,7 @@ impl NativeApp {
             state.groups.clear_projection();
             state.group_pins.set_scope(None);
             state.polls.clear_view();
+            state.poll_create.clear();
             state.remote_history.clear_view();
             state.mention_picker.set_scope(None);
         }

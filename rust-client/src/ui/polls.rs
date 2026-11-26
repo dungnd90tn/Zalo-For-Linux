@@ -187,6 +187,10 @@ fn poll_id(scope: &Scope, message: &Message) -> Option<u64> {
 const LOAD_FAILED: &str = "Chưa tải được bình chọn. Bạn có thể thử lại.";
 
 impl Polls {
+    pub(super) fn available(&self) -> bool {
+        self.available
+    }
+
     fn sync(&mut self, scope: Option<&Scope>, messages: &[Message]) {
         if self.view.as_ref().is_some_and(|view| {
             scope.is_none_or(|scope| !messages.iter().any(|message| view.matches(scope, message)))

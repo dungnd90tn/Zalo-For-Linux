@@ -1988,6 +1988,27 @@ The `poll-vote-multi` X11 fixture with `ZALO_UI_FIXTURE_POLL_REFRESH=1`
 kept the card visible while its controls were disabled at 1200×780 and
 640×480 in both themes. Verification used synthetic data.
 
+### Creating a group poll
+
+The TLS/WSS fixture checks the encrypted POST, a successful response, a
+response for a different group, an interrupted dispatch and a group lock.
+It verifies that stale page and privacy revisions cannot submit, the HTTP
+reply cannot create a timeline entry, and a pending draft cannot be sent
+again after restart. Storage tests cover exact draft, group and account
+isolation. A disposable release profile upgraded from schema 28 to 29
+with its history and existing vote guard intact.
+
+The compact egui interaction test fills the form, closes and reopens it,
+submits once, rejects a stale response and disables resubmission on an
+uncertain result. The native X11 scene uses
+`ZALO_UI_FIXTURE_READY=1 ZALO_UI_FIXTURE_POLL_CREATE=1`. Light and Dark
+captures at 1200×780 and 640×480 verify aligned fields and remove buttons,
+two fully visible options at the compact size, and a fixed action footer.
+The all-feature library suite passed 924 tests, Python tooling passed 19
+tests, and strict all-target Clippy passed.
+Real-account creation and delivery of the resulting system notice remain
+to be verified.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

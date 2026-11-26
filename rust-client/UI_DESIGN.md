@@ -44,11 +44,14 @@ Resize/maximize cùng DPI chỉ tăng vùng đọc, không nhân cỡ chữ hay 
 
 Modal dùng `dialog.rs`: curtain theo token, header cao 56, tiêu đề 16, glyph đóng 24 trong hitbox 44, viền bo 16, body cuộn có padding 14×16. Footer là hàng nút cao 44 cộng padding, không kéo giãn theo chiều cao cửa sổ. Khi modal mở, chặn cả pointer, phím tắt và dispatch nền; đóng modal chỉ khôi phục focus khi tài khoản/thread/generation còn khớp. Settings, mở hội thoại, đăng xuất, kiểm tra gửi và thông tin ứng dụng dùng cùng quy tắc. Popup avatar/bánh răng cũng chặn thao tác nền; Escape, bấm ngoài hoặc bấm lại nút neo để đóng. Vị trí popup bám nút neo khi resize; đổi tài khoản, thế hệ đăng nhập hoặc hội thoại hủy popup và không khôi phục focus sang scope khác.
 
+Trong nhóm thường, biểu tượng bình chọn trên thanh soạn mở hộp thoại riêng với câu hỏi, 2–30 phương án, hai tùy chọn chọn nhiều và ẩn danh. Nội dung cuộn khi thiếu chỗ, nút tạo và đóng luôn ở footer. Escape hoặc Đóng giữ nội dung khi tài khoản, nhóm và trạng thái riêng tư còn khớp. Khi chưa rõ kết quả gửi, hộp thoại chỉ cho xem lại nội dung để người dùng kiểm tra tin nhắn trong nhóm.
+
 | Thành phần | Nơi sửa chính |
 | --- | --- |
 | Đăng nhập, QR, thử lại | [login.rs](src/ui/login.rs), [live.rs](src/ui/live.rs) |
 | Danh bạ, nhóm, phân trang | [directory.rs](src/ui/directory.rs) |
 | Thành viên, mời và rời nhóm | [group_members.rs](src/ui/group_members.rs), [group_actions.rs](src/ui/group_actions.rs) |
+| Tạo bình chọn và bỏ phiếu | [poll_create.rs](src/ui/poll_create.rs), [polls.rs](src/ui/polls.rs) |
 | Tên người gửi | [senders.rs](src/ui/senders.rs) |
 | Avatar tài khoản, liên hệ và nhóm | [avatars.rs](src/ui/avatars.rs) |
 | Chưa đọc, trạng thái tin gửi, tùy chọn thông báo | [attention.rs](src/ui/attention.rs) |

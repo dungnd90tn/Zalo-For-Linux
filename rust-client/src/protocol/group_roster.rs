@@ -46,6 +46,7 @@ pub(crate) struct VerifiedGroup {
     restricted: bool,
     pub(crate) can_pin: bool,
     pub(crate) can_forward: bool,
+    pub(crate) can_create_poll: bool,
     can_post: bool,
     pub permissions: GroupPermissions,
 }
@@ -257,6 +258,11 @@ pub(crate) fn verify_group(
     let can_post =
         privileged || row.pointer("/setting/lockSendMsg").is_none() || disabled("lockSendMsg");
     let can_forward = total < MAX_MEMBERS as u64 && can_post;
+    let can_create_poll = privileged
+        || row
+            .pointer("/setting/lockCreatePoll")
+            .and_then(Value::as_u64)
+            == Some(0);
     Ok(VerifiedGroup {
         versions,
         owner,
@@ -264,6 +270,7 @@ pub(crate) fn verify_group(
         restricted,
         can_pin,
         can_forward,
+        can_create_poll,
         can_post,
         permissions,
     })
@@ -477,6 +484,37 @@ mod tests {
                 invite: true,
                 leave: false
             }
+        );
+    }
+
+    #[test]
+    fn creation_permission_requires_explicit_unlock_or_a_verified_admin() {
+        let target = Target::new(ThreadKind::Group, GROUP).unwrap();
+        let mut row = locked_row();
+        for lock in [Value::Null, json!(false), json!("0"), json!(1)] {
+            row["setting"]["lockCreatePoll"] = lock;
+            let payload = response(row.clone());
+            assert!(
+                !verify_group(&payload, "22", &target)
+                    .unwrap()
+                    .can_create_poll
+            );
+            assert!(
+                verify_group(&payload, "33", &target)
+                    .unwrap()
+                    .can_create_poll
+            );
+            assert!(
+                verify_group(&payload, "88", &target)
+                    .unwrap()
+                    .can_create_poll
+            );
+        }
+        row["setting"]["lockCreatePoll"] = json!(0);
+        assert!(
+            verify_group(&response(row), "22", &target)
+                .unwrap()
+                .can_create_poll
         );
     }
 

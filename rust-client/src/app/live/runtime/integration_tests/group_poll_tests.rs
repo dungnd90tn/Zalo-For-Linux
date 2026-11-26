@@ -11,6 +11,14 @@ pub(super) enum VoteReply {
     Withdraw,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CreateReply {
+    Accepted,
+    Lost,
+    WrongGroup,
+    Locked,
+}
+
 impl VoteReply {
     fn allows_multiple(self) -> bool {
         matches!(
@@ -67,8 +75,12 @@ pub(super) fn respond(
     path: &str,
     headers: &str,
     body: &[u8],
-    vote: Option<VoteReply>,
+    reply: Reply,
 ) -> bool {
+    let vote = match reply {
+        Reply::GroupPollVote(mode) => Some(mode),
+        _ => None,
+    };
     let (route, query) = path.split_once('?').unwrap();
     let parameters = |encoded| {
         let (_, encrypted) = url::form_urlencoded::parse(encoded)
@@ -85,8 +97,35 @@ pub(super) fn respond(
         "/api/group/getmg-v2" => {
             assert!(headers.starts_with("POST "));
             assert_eq!(parameters(body), json!({"gridVerMap":"{\"22\":0}"}));
+            let locked = u8::from(matches!(reply, Reply::GroupPollCreate(CreateReply::Locked)));
             json!({"gridInfoMap":{"22":{"groupId":"22","type":1,"creatorId":"33",
-                "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":[]}}})
+                "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":[],
+                "setting":{"lockCreatePoll":locked}}}})
+        }
+        "/api/poll/create" => {
+            let Reply::GroupPollCreate(mode) = reply else {
+                panic!("unexpected poll creation");
+            };
+            assert!(headers.starts_with("POST "));
+            assert_eq!(query, "zpw_ver=681&zpw_type=24");
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("cookie: zpw_sek=synthetic"));
+            assert!(headers.contains("content-type: application/x-www-form-urlencoded"));
+            assert_eq!(
+                parameters(body),
+                json!({"group_id":"22","question":"Chọn ngày nào?",
+                    "options":["Thứ bảy","Chủ nhật"],"expired_time":0,"pinAct":false,
+                    "allow_multi_choices":true,"allow_add_new_option":false,
+                    "is_hide_vote_preview":false,"is_anonymous":true,"poll_type":0,
+                    "src":1,"imei":"native-fixture"})
+            );
+            state.http_sends.fetch_add(1, Ordering::SeqCst);
+            match mode {
+                CreateReply::Accepted => json!({"poll_id":92,"group_id":"22"}),
+                CreateReply::WrongGroup => json!({"poll_id":92,"group_id":"23"}),
+                CreateReply::Lost => return true,
+                CreateReply::Locked => panic!("the client sent a locked poll"),
+            }
         }
         "/api/poll/detail" => {
             assert!(headers.starts_with("GET "));
@@ -167,6 +206,158 @@ fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
     }))
     .unwrap();
     Arc::new(synthetic_session(fixture.profile.clone(), config))
+}
+
+#[tokio::test]
+async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never_resent() {
+    use crate::{app::live::PollCreateOutcome, domain::poll::PollDraft};
+
+    for (mode, expected, sends) in [
+        (
+            CreateReply::Accepted,
+            PollCreateOutcome::Accepted { poll_id: 92 },
+            2,
+        ),
+        (CreateReply::Lost, PollCreateOutcome::Unknown, 1),
+        (CreateReply::WrongGroup, PollCreateOutcome::Unknown, 1),
+        (CreateReply::Locked, PollCreateOutcome::Unavailable, 0),
+    ] {
+        let fixture = Fixture::new(Reply::GroupPollCreate(mode));
+        let session = session(&fixture);
+        for restart in 0..2 {
+            let (commands, requests) = mpsc::channel(16);
+            let (events, mut incoming) = mpsc::channel(64);
+            let (stop, cancel) = watch::channel(false);
+            let actor = tokio::spawn(run_with_transports(
+                fixture.profile.clone(),
+                session.clone(),
+                requests,
+                events,
+                Arc::new(|| {}),
+                cancel,
+                fixture.transports(),
+            ));
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let mut revision = None;
+                let mut online = false;
+                let mut seeded = restart != 0;
+                while !online || !seeded || revision.is_none() {
+                    match incoming.recv().await.unwrap() {
+                        LiveEvent::PrivacyChanged {
+                            status: LivePrivacyStatus::Ready,
+                            revision: id,
+                            ..
+                        } if id > 1 => revision = Some(id),
+                        LiveEvent::Connection {
+                            state: LiveConnection::Online,
+                            ..
+                        } => {
+                            online = true;
+                        }
+                        LiveEvent::Received { message, .. } if message.id == "910" => seeded = true,
+                        LiveEvent::Fault { error, .. } => {
+                            panic!("synthetic creation startup failed: {error}")
+                        }
+                        _ => {}
+                    }
+                }
+                let revision = revision.unwrap();
+                for generation in [1, 2] {
+                    commands
+                        .send(LiveCommand::Load {
+                            generation,
+                            thread: "g:22".into(),
+                            before: None,
+                        })
+                        .await
+                        .unwrap();
+                    loop {
+                        if let LiveEvent::Page {
+                            generation: page,
+                            messages,
+                            ..
+                        } = incoming.recv().await.unwrap()
+                        {
+                            if page == generation {
+                                assert_eq!(
+                                    messages.len(),
+                                    1,
+                                    "a create reply did not carry a message"
+                                );
+                                assert_eq!(messages[0].id, "910");
+                                break;
+                            }
+                        }
+                    }
+                    if generation == 2 {
+                        break;
+                    }
+                    for (id, generation, privacy_revision, outcome) in [
+                        (1, 9, revision, PollCreateOutcome::Unavailable),
+                        (2, 1, revision - 1, PollCreateOutcome::Unavailable),
+                        (3, 1, revision, expected),
+                    ] {
+                        let draft = PollDraft {
+                            question: if restart == 0 {
+                                " Chọn ngày nào? "
+                            } else {
+                                "Chọn ngày nào?"
+                            }
+                            .into(),
+                            options: vec![" Thứ bảy".into(), "Chủ nhật ".into()],
+                            allow_multi_choices: true,
+                            anonymous: true,
+                        };
+                        commands
+                            .send(LiveCommand::CreatePoll {
+                                request_id: id,
+                                generation,
+                                thread: "g:22".into(),
+                                privacy_revision,
+                                draft,
+                            })
+                            .await
+                            .unwrap();
+                        loop {
+                            match incoming.recv().await.unwrap() {
+                                LiveEvent::PollCreated {
+                                    account_id,
+                                    thread,
+                                    request_id,
+                                    generation: page,
+                                    privacy_revision: sent_revision,
+                                    outcome: actual,
+                                } => {
+                                    assert_eq!(
+                                        (account_id.as_str(), thread.as_str()),
+                                        ("11", "g:22")
+                                    );
+                                    assert_eq!(
+                                        (request_id, page, sent_revision, actual),
+                                        (id, generation, privacy_revision, outcome)
+                                    );
+                                    break;
+                                }
+                                LiveEvent::Fault { error, .. } => {
+                                    panic!("synthetic creation failed: {error}")
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            stop.send(true).unwrap();
+            actor.await.unwrap();
+        }
+        assert_eq!(
+            fixture.state.http_sends.load(Ordering::SeqCst),
+            sends,
+            "mode {mode:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -65,6 +65,8 @@ pub(super) struct LiveState {
     #[cfg(feature = "messaging")]
     pub polls: super::polls::Polls,
     #[cfg(feature = "messaging")]
+    pub poll_create: super::poll_create::CreatePoll,
+    #[cfg(feature = "messaging")]
     pub remote_history: super::remote_history::RemoteHistory,
     #[cfg(feature = "messaging")]
     pub mention_picker: super::mentions::Picker,
@@ -155,6 +157,8 @@ impl LiveState {
             group_pins: Default::default(),
             #[cfg(feature = "messaging")]
             polls: Default::default(),
+            #[cfg(feature = "messaging")]
+            poll_create: Default::default(),
             #[cfg(feature = "messaging")]
             remote_history: Default::default(),
             #[cfg(feature = "messaging")]
@@ -256,6 +260,7 @@ impl LiveState {
         self.reactions.worker_closed();
         self.group_pins.set_scope(None);
         self.polls = Default::default();
+        self.poll_create.interrupted();
         self.remote_history.worker_closed();
         self.directory.privacy_reset(&self.context, false);
         match LiveWorker::start(
@@ -304,6 +309,7 @@ impl LiveState {
                 self.recall.worker_closed();
                 self.delete_for_me.interrupted();
                 self.groups.worker_closed();
+                self.poll_create.interrupted();
                 self.remote_history.worker_closed();
                 self.mention_picker.set_scope(None);
                 self.photo_preview.clear();
@@ -337,6 +343,7 @@ impl LiveState {
         self.delete_for_me.worker_closed();
         self.groups.worker_closed();
         self.polls = Default::default();
+        self.poll_create.interrupted();
         self.remote_history.worker_closed();
         self.mention_picker.set_scope(None);
         self.photo_preview.clear();
@@ -640,6 +647,7 @@ impl NativeApp {
                         state.groups = Default::default();
                         state.group_pins = Default::default();
                         state.polls = Default::default();
+                        state.poll_create.clear();
                         state.remote_history = Default::default();
                         state.mention_picker = Default::default();
                         state.uploads = Default::default();
@@ -904,6 +912,11 @@ impl NativeApp {
             } => {
                 let scope = self.poll_scope(state);
                 state.polls.note_notice(scope.as_ref(), thread, *poll_id);
+                return;
+            }
+            LiveEvent::PollCreated { .. } => {
+                let scope = self.group_pin_scope(state);
+                state.poll_create.observe(scope.as_ref(), &event);
                 return;
             }
             _ => {}
@@ -1203,6 +1216,7 @@ impl NativeApp {
                             state.groups = Default::default();
                             state.group_pins = Default::default();
                             state.polls = Default::default();
+                            state.poll_create.clear();
                             state.remote_history = Default::default();
                             state.mention_picker = Default::default();
                             state.uploads = Default::default();
@@ -2934,6 +2948,7 @@ pub(in crate::ui) mod tests {
         let album_scene = std::env::var("ZALO_UI_FIXTURE_ALBUM").ok();
         let voice_scene = std::env::var("ZALO_UI_FIXTURE_VOICE").ok();
         let media_mode = std::env::var("ZALO_UI_FIXTURE_MEDIA").ok();
+        let poll_create = std::env::var_os("ZALO_UI_FIXTURE_POLL_CREATE").is_some();
         let poll_details = matches!(
             media_mode.as_deref(),
             Some(
@@ -2954,6 +2969,7 @@ pub(in crate::ui) mod tests {
         let cached = album_scene.is_some()
             || voice_scene.is_some()
             || media_mode.is_some()
+            || poll_create
             || forward_scene.is_some()
             || recall_scene.is_some()
             || delete_scene.is_some()
@@ -3012,6 +3028,7 @@ pub(in crate::ui) mod tests {
                     || album_scene.is_some()
                     || voice_scene.is_some()
                     || poll_details
+                    || poll_create
                     || forward_scene.is_some()
                     || recall_scene.is_some()
                     || delete_scene.is_some()
@@ -3066,6 +3083,18 @@ pub(in crate::ui) mod tests {
                     app.model.messages = vec![messages[0].clone()];
                     app.drafts.select("d:22").unwrap();
                     app.drafts.active.text = "Bản nháp ngoại tuyến".into();
+                }
+                if poll_create {
+                    let thread = "g:22";
+                    app.model.conversations[0].id = thread.into();
+                    app.model.conversations[0].title = "Nhóm lập kế hoạch".into();
+                    app.model.messages[0].thread_id = thread.into();
+                    app.model.selected = Some(thread.into());
+                    app.drafts.select(thread).unwrap();
+                    app.drafts.active.text = "Bản nháp của cuộc trò chuyện".into();
+                    let scope = app.group_pin_scope(app.live.as_ref().unwrap()).unwrap();
+                    let state = app.live.as_mut().unwrap();
+                    state.poll_create.fixture(scope, &cc.egui_ctx);
                 }
                 match interactions_scene.as_deref() {
                     Some(

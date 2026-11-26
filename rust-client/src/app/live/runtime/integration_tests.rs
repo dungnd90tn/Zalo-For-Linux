@@ -60,6 +60,7 @@ enum Reply {
     GroupHistory,
     GroupPoll,
     GroupPollVote(group_poll_tests::VoteReply),
+    GroupPollCreate(group_poll_tests::CreateReply),
     Reactions,
     ReactionReplay,
     GroupActions(bool),
@@ -853,7 +854,10 @@ fn serve(
                 })).unwrap(),
             )).unwrap();
         }
-        if matches!(reply, Reply::GroupPoll | Reply::GroupPollVote(_)) {
+        if matches!(
+            reply,
+            Reply::GroupPoll | Reply::GroupPollVote(_) | Reply::GroupPollCreate(_)
+        ) {
             ws.send(tungstenite::Message::Binary(
                 wire::encode_frame(521, 0, &group_poll_tests::poll_notice()).unwrap(),
             ))
@@ -1503,7 +1507,7 @@ fn serve(
         }
     }
     match reply {
-        Reply::GroupPoll
+        Reply::GroupPoll | Reply::GroupPollVote(_) | Reply::GroupPollCreate(_)
             if group_poll_tests::respond(
                 &mut stream,
                 &state,
@@ -1511,20 +1515,7 @@ fn serve(
                 &path,
                 &headers,
                 &body,
-                None,
-            ) =>
-        {
-            return
-        }
-        Reply::GroupPollVote(mode)
-            if group_poll_tests::respond(
-                &mut stream,
-                &state,
-                &cipher,
-                &path,
-                &headers,
-                &body,
-                Some(mode),
+                reply,
             ) =>
         {
             return
