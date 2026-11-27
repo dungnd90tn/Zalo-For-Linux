@@ -30,7 +30,7 @@ pub(crate) fn create_parameters(
         "allow_multi_choices": draft.allow_multi_choices,
         "allow_add_new_option": false,
         "is_anonymous": draft.anonymous,
-        "is_hide_vote_preview": false,
+        "is_hide_vote_preview": draft.hide_vote_preview,
         "pinAct": false,
         "poll_type": 0,
         "src": 1,
@@ -253,6 +253,7 @@ pub(crate) fn detail(
         closed,
         closes_at_ms,
         anonymous: optional_flag(data, "is_anonymous")?.ok_or(WireError::Invalid)?,
+        results_withheld: hidden == Some(true) && joined != Some(true),
         allow_multi_choices: multi_choice == Some(true),
         can_edit_vote,
         joined,
@@ -275,6 +276,7 @@ mod tests {
             options: vec![" Một ".into(), "Hai".into()],
             allow_multi_choices: true,
             anonymous: false,
+            hide_vote_preview: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();
@@ -284,6 +286,11 @@ mod tests {
         assert_eq!(request["question"], canonical.question);
         assert_eq!(request["options"], json!(["Một", "Hai"]));
         assert_eq!(request["expired_time"], 0);
+        assert_eq!(request["is_hide_vote_preview"], false);
+        draft.hide_vote_preview = true;
+        let hidden = create_parameters(&target, &draft, "device").unwrap();
+        assert_eq!(hidden["is_hide_vote_preview"], true);
+        assert_eq!(hidden["allow_add_new_option"], false);
         draft.question.push('a');
         assert!(draft.validated().is_err());
         draft.question = "Chọn".into();
@@ -317,6 +324,7 @@ mod tests {
             options: vec!["Một".into(), "Hai".into()],
             allow_multi_choices: true,
             anonymous: false,
+            hide_vote_preview: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();
@@ -340,9 +348,33 @@ mod tests {
         assert!(!draft.deadline_is_future(closes_at_ms));
         assert!(!draft.deadline_is_future(closes_at_ms + 1));
         let scheduled_digest = draft.digest();
-        assert_ne!(scheduled_digest, legacy_digest);
+        assert_eq!(
+            scheduled_digest,
+            [
+                0x45, 0x19, 0xc0, 0xe7, 0x8d, 0x63, 0xdd, 0x4e, 0xae, 0x72, 0x03, 0x20, 0xe2, 0x0c,
+                0x15, 0x47, 0x99, 0x01, 0x18, 0x9a, 0x1c, 0xc5, 0xdd, 0xed, 0xd7, 0xe1, 0x69, 0xb1,
+                0xbc, 0x9e, 0x8b, 0x5c,
+            ]
+        );
         draft.closes_at_ms = Some(closes_at_ms + 1);
         assert_ne!(scheduled_digest, draft.digest());
+
+        draft.hide_vote_preview = true;
+        draft.closes_at_ms = Some(closes_at_ms);
+        let scheduled_hidden_digest = draft.digest();
+        assert_eq!(
+            scheduled_hidden_digest,
+            [
+                0x83, 0x6f, 0x6b, 0x75, 0x7b, 0x2d, 0xdd, 0x0c, 0xbd, 0x09, 0xf4, 0x35, 0xba, 0x05,
+                0x2d, 0xfb, 0x0b, 0x79, 0x45, 0xce, 0xdd, 0x07, 0x2a, 0x84, 0x75, 0xd3, 0x2f, 0xa1,
+                0xb0, 0x44, 0xed, 0xc0,
+            ]
+        );
+        draft.closes_at_ms = Some(closes_at_ms + 1);
+        assert_ne!(scheduled_hidden_digest, draft.digest());
+        draft.closes_at_ms = None;
+        assert_ne!(legacy_digest, draft.digest());
+        assert_ne!(scheduled_hidden_digest, draft.digest());
 
         for invalid in [-1, 0, MAX_POLL_ID as i64 + 1] {
             draft.closes_at_ms = Some(invalid);
@@ -423,13 +455,36 @@ mod tests {
         for hide in [json!(true), Value::Null] {
             response["data"]["is_hide_vote_preview"] = hide;
             let hidden = detail(&response, &group, 91, 100).unwrap();
+            assert_eq!(
+                hidden.results_withheld,
+                response["data"]["is_hide_vote_preview"] == json!(true)
+            );
             assert!(hidden.options.iter().all(|option| option.votes.is_none()));
         }
         response["data"]["is_hide_vote_preview"] = json!(true);
+        response["data"]["joined"] = Value::Null;
+        response["data"]["expired_time"] = json!(0);
+        response["data"]["allow_multi_choices"] = json!(false);
+        let unknown = detail(&response, &group, 91, 100).unwrap();
+        assert!(unknown.results_withheld);
+        assert!(!unknown.can_vote);
+        assert!(unknown.options.iter().all(|option| option.votes.is_none()));
+        response["data"]["joined"] = json!(false);
+        let unjoined = detail(&response, &group, 91, 100).unwrap();
+        assert!(unjoined.results_withheld);
+        assert!(unjoined.can_vote);
+        assert!(unjoined.options.iter().all(|option| option.votes.is_none()));
+
         response["data"]["joined"] = json!(true);
+        response["data"]["options"][0]["voted"] = json!(true);
+        response["data"]["options"][1]["voted"] = json!(false);
         let joined = detail(&response, &group, 91, 100).unwrap();
-        assert_eq!(joined.options, shown.options);
+        assert!(!joined.results_withheld);
         assert_eq!(joined.joined, Some(true));
+        assert_eq!(joined.options[0].votes, Some(0));
+        assert_eq!(joined.options[1].votes, Some(8));
+        assert!(joined.matches_votes(&[(1, "Thứ hai".into())]));
+        assert!(!joined.can_edit_vote);
     }
 
     #[test]

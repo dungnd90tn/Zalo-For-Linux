@@ -17,6 +17,7 @@ pub struct PollDraft {
     pub options: Vec<String>,
     pub allow_multi_choices: bool,
     pub anonymous: bool,
+    pub hide_vote_preview: bool,
     /// Absolute Unix time in milliseconds. An absent deadline leaves the poll open.
     pub closes_at_ms: Option<i64>,
 }
@@ -62,6 +63,7 @@ impl PollDraft {
             options,
             allow_multi_choices: self.allow_multi_choices,
             anonymous: self.anonymous,
+            hide_vote_preview: self.hide_vote_preview,
             closes_at_ms: self.closes_at_ms,
         })
     }
@@ -71,7 +73,10 @@ impl PollDraft {
         use sha2::{Digest, Sha256};
 
         let mut hash = Sha256::new();
-        if let Some(deadline) = self.closes_at_ms {
+        if self.hide_vote_preview {
+            hash.update(b"zalo-native/poll-create/hidden-results/v1\0");
+            hash.update(self.closes_at_ms.unwrap_or(0).to_be_bytes());
+        } else if let Some(deadline) = self.closes_at_ms {
             hash.update(b"zalo-native/poll-create/deadline/v1\0");
             hash.update(deadline.to_be_bytes());
         } else {
@@ -94,6 +99,7 @@ pub struct PollDetails {
     pub closed: bool,
     pub closes_at_ms: Option<i64>,
     pub anonymous: bool,
+    pub results_withheld: bool,
     pub allow_multi_choices: bool,
     pub can_vote: bool,
     pub can_edit_vote: bool,
@@ -184,6 +190,9 @@ impl PollDetails {
                     (1..=MAX_POLL_ID).contains(&option.option_id)
                         && valid_text(&option.text, MAX_POLL_OPTION_BYTES)
                 })
+                && (!self.results_withheld
+                    || (self.joined != Some(true)
+                        && self.options.iter().all(|option| option.votes.is_none())))
                 && (!self.can_vote
                     || (!self.closed
                         && self.joined == Some(false)

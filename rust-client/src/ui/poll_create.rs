@@ -16,6 +16,8 @@ use eframe::egui::{self, vec2, RichText};
 use std::time::Duration;
 
 const CREATE: &str = "Tạo bình chọn";
+const MULTIPLE_CHOICES: &str = "Chọn nhiều";
+const HIDE_RESULTS: &str = "Ẩn kết quả trước khi bỏ phiếu";
 const UNLIMITED: &str = "Không giới hạn";
 const CUSTOM_DEADLINE: &str = "Ngày giờ tùy chọn";
 const DEADLINE_PASSED: &str = "Thời hạn đã qua. Chọn thời hạn mới để tạo bình chọn.";
@@ -195,6 +197,7 @@ impl CreatePoll {
                 options: vec![String::new(), String::new()],
                 allow_multi_choices: false,
                 anonymous: false,
+                hide_vote_preview: false,
                 closes_at_ms: None,
             },
             status: Status::Editing,
@@ -222,6 +225,8 @@ impl CreatePoll {
         view.option_ids.push(2);
         view.next_option_id = 3;
         view.draft.allow_multi_choices = true;
+        view.draft.hide_vote_preview =
+            std::env::var_os("ZALO_UI_FIXTURE_POLL_HIDE_RESULTS").is_some();
         if std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE").is_some() {
             view.draft.closes_at_ms = Some(FIXTURE_NOW_MS + 60 * 60_000);
         }
@@ -473,11 +478,11 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str, now: i64) {
         question.request_focus();
     }
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(
-            &mut view.draft.allow_multi_choices,
-            "Cho phép chọn nhiều phương án",
-        );
-        ui.checkbox(&mut view.draft.anonymous, "Bình chọn ẩn danh");
+        ui.checkbox(&mut view.draft.allow_multi_choices, MULTIPLE_CHOICES)
+            .on_hover_text("Cho phép chọn nhiều phương án");
+        ui.checkbox(&mut view.draft.anonymous, "Ẩn danh")
+            .on_hover_text("Bình chọn ẩn danh");
+        ui.checkbox(&mut view.draft.hide_vote_preview, HIDE_RESULTS);
     });
     if view.custom_deadline.is_some() {
         custom_deadline_fields(ui, view, now);
@@ -770,10 +775,13 @@ mod tests {
             let output = frame(vec![egui::Event::Text("  Thứ Hai".into())]);
             click(&mut frame, &output, "Phương án 2");
             let output = frame(vec![egui::Event::Text("  Thứ Tư  ".into())]);
-            click(&mut frame, &output, "Cho phép chọn nhiều phương án");
+            let output = click(&mut frame, &output, MULTIPLE_CHOICES);
+            click(&mut frame, &output, HIDE_RESULTS);
+            assert!(commands.try_recv().is_err());
             frame(vec![enter(egui::Key::Escape)]);
         }
         assert!(!form.is_open());
+        assert!(form.view.as_ref().unwrap().draft.hide_vote_preview);
         assert_eq!(
             form.view.as_ref().unwrap().draft.question,
             "  Họp lúc nào?  "
@@ -807,6 +815,7 @@ mod tests {
         assert_eq!(draft.options, ["Thứ Hai", "Thứ Tư"]);
         assert!(draft.allow_multi_choices);
         assert!(!draft.anonymous);
+        assert!(draft.hide_vote_preview);
         assert_eq!(draft.closes_at_ms, None);
         assert!(commands.try_recv().is_err());
 
@@ -848,6 +857,8 @@ mod tests {
         other.privacy_revision += 1;
         form.sync(Some(&other));
         assert!(form.view.is_none());
+        form.open(other, &ctx);
+        assert!(!form.view.as_ref().unwrap().draft.hide_vote_preview);
     }
 
     #[test]

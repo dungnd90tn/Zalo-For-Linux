@@ -10,6 +10,8 @@ use crate::{
 use eframe::egui::{self, RichText};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const RESULTS_WITHHELD: &str = "Kết quả ẩn với người chưa bỏ phiếu.";
+
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -687,7 +689,9 @@ fn options(
                 }
             });
     }
-    if detail.options.iter().any(|option| option.votes.is_none()) {
+    if detail.results_withheld {
+        metadata(ui, RESULTS_WITHHELD);
+    } else if detail.options.iter().any(|option| option.votes.is_none()) {
         metadata(ui, "Số phiếu chưa hiển thị.");
     }
 }
@@ -866,6 +870,7 @@ mod tests {
             closed: true,
             closes_at_ms: None,
             anonymous: true,
+            results_withheld: false,
             allow_multi_choices: false,
             can_vote: false,
             can_edit_vote: false,
@@ -1159,6 +1164,36 @@ mod tests {
             1
         );
         assert!(output.platform_output.open_url.is_none());
+    }
+
+    #[test]
+    fn poll_card_explains_when_results_are_hidden_before_voting() {
+        let ctx = egui::Context::default();
+        visuals::install(&ctx);
+        let mut detail = details();
+        detail.closed = false;
+        detail.joined = Some(false);
+        detail.can_vote = true;
+        detail.results_withheld = true;
+        for option in &mut detail.options {
+            option.votes = None;
+        }
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                options(ui, &detail, true, true, &mut VoteState::Ready);
+            });
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&RESULTS_WITHHELD));
+        assert!(!labels.contains(&"Số phiếu chưa hiển thị."));
+        assert!(!labels.iter().any(|label| label.starts_with("0 phiếu")));
     }
 
     #[test]

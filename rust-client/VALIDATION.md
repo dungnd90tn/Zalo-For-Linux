@@ -2041,6 +2041,21 @@ footer remain visible at the compact size. The all-feature suite passed
 930 Rust tests, strict Clippy and 19 Python tooling tests. Real-account
 verification remains pending.
 
+### Hiding poll results before voting
+
+Creation fixtures check the exact `is_hide_vote_preview` field for public
+and hidden-result drafts, including successful creation and a lost response
+followed by restart. Digest regressions pin the previous public identities
+with and without a deadline. The TLS/WSS detail and vote fixtures verify
+that counts are withheld before participation and appear after a confirmed
+first vote. The compact UI test checks that the setting is independent of
+anonymity and survives reopening the draft in the same scope. Native X11
+captures check the create dialog and the hidden-result card in Light and
+Dark at 640×480 and 1200×780. The custom deadline controls and all three
+checkboxes are visible together at the compact size. The all-feature suite
+passed 931 tests, and strict Clippy and 19 Python tooling tests passed.
+Real-account verification remains pending.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

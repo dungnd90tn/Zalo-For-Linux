@@ -4174,6 +4174,8 @@ pub(in crate::ui) mod tests {
             };
             let counts_visible = mode == "poll-detail";
             let editable = matches!(mode, "poll-vote-edit" | "poll-vote-withdraw");
+            let results_withheld = matches!(mode, "poll-vote" | "poll-vote-multi")
+                && std::env::var_os("ZALO_UI_FIXTURE_POLL_HIDE_RESULTS").is_some();
             let options = [
                 ("Sáng thứ Hai", 2),
                 (
@@ -4199,6 +4201,7 @@ pub(in crate::ui) mod tests {
                 closes_at_ms: std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE")
                     .map(|_| 1_900_000_000_000),
                 anonymous: true,
+                results_withheld,
                 allow_multi_choices: mode == "poll-vote-multi" || editable,
                 can_vote: matches!(mode, "poll-vote" | "poll-vote-multi"),
                 can_edit_vote: editable,
