@@ -1,7 +1,9 @@
 //! Poll details and voting controls belong to the current page.
 use super::{group_members::Scope, visuals, NativeApp};
 use crate::{
-    app::live::{LiveCommand, LiveConnection, LiveEvent, LiveWorker, PollVoteOutcome},
+    app::live::{
+        LiveCommand, LiveConnection, LiveEvent, LiveWorker, PollCloseOutcome, PollVoteOutcome,
+    },
     domain::{
         poll::{valid_choices, PollDetails},
         MediaDescriptor, Message,
@@ -11,6 +13,9 @@ use eframe::egui::{self, RichText};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RESULTS_WITHHELD: &str = "Kết quả ẩn với người chưa bỏ phiếu.";
+const CLOSE_POLL: &str = "Đóng bình chọn";
+const CONFIRM_CLOSE: &str = "Xác nhận đóng";
+const CLOSE_UNKNOWN: &str = "Chưa rõ bình chọn đã đóng. Hãy cập nhật bình chọn.";
 
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
@@ -42,6 +47,7 @@ struct View {
     request_id: u64,
     state: ViewState,
     vote: VoteState,
+    close: CloseState,
     refresh_pending: bool,
 }
 
@@ -50,6 +56,36 @@ enum ViewState {
     Refreshing(PollDetails),
     Failed(&'static str),
     Loaded(PollDetails),
+}
+
+#[derive(Clone, Copy, Default)]
+enum CloseState {
+    #[default]
+    Ready,
+    Confirming,
+    Sending,
+    Finished(PollCloseOutcome),
+}
+
+impl CloseState {
+    fn blocks_voting(self) -> bool {
+        matches!(
+            self,
+            Self::Confirming | Self::Sending | Self::Finished(PollCloseOutcome::Accepted)
+        )
+    }
+
+    fn refreshed(&mut self, detail: &PollDetails) {
+        if matches!(
+            self,
+            Self::Confirming | Self::Finished(PollCloseOutcome::Unavailable)
+        ) || (matches!(self, Self::Finished(PollCloseOutcome::Unknown))
+            && detail.closed
+            && !detail.close_pending)
+        {
+            *self = Self::Ready;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -176,7 +212,9 @@ impl View {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.state, ViewState::Loading | ViewState::Refreshing(_)) || self.vote.busy()
+        matches!(self.state, ViewState::Loading | ViewState::Refreshing(_))
+            || self.vote.busy()
+            || matches!(self.close, CloseState::Sending)
     }
 }
 
@@ -223,6 +261,10 @@ impl Polls {
         detail.closed = true;
         detail.can_vote = false;
         detail.can_edit_vote = false;
+        detail.can_close = false;
+        if matches!(view.close, CloseState::Confirming) {
+            view.close = CloseState::Ready;
+        }
         if matches!(view.vote, VoteState::Chosen(_) | VoteState::Editing { .. }) {
             view.vote = VoteState::Ready;
         }
@@ -263,6 +305,7 @@ impl Polls {
             && self.view.as_ref().is_some_and(|view| {
                 view.refresh_pending
                     && matches!(view.state, ViewState::Loaded(_))
+                    && !matches!(view.close, CloseState::Confirming | CloseState::Sending)
                     && !matches!(
                         view.vote,
                         VoteState::Chosen(_) | VoteState::Editing { .. } | VoteState::Sending(_)
@@ -346,8 +389,17 @@ impl Polls {
                     detail.filter(|_| poll_id == Some(view.poll_id)),
                     std::mem::replace(&mut view.state, ViewState::Loading),
                 ) {
+                    (Some(detail), ViewState::Refreshing(previous))
+                        if matches!(
+                            view.close,
+                            CloseState::Finished(PollCloseOutcome::Accepted)
+                        ) && !detail.closed =>
+                    {
+                        ViewState::Loaded(previous)
+                    }
                     (Some(detail), _) => {
                         view.vote.refreshed(&detail);
+                        view.close.refreshed(&detail);
                         ViewState::Loaded(detail)
                     }
                     (None, ViewState::Refreshing(previous)) => ViewState::Loaded(previous),
@@ -388,6 +440,47 @@ impl Polls {
                     };
                 }
                 if let Some(detail) = detail.filter(|_| poll_id == Some(view.poll_id)) {
+                    view.close.refreshed(&detail);
+                    view.state = ViewState::Loaded(detail);
+                }
+            }
+            LiveEvent::PollCloseFinished {
+                account_id,
+                thread,
+                message_id,
+                poll_id,
+                request_id,
+                generation,
+                privacy_revision,
+                outcome,
+                detail,
+            } => {
+                self.sync(scope, messages);
+                let Some(view) = self.view.as_mut().filter(|view| {
+                    scope == Some(&view.scope)
+                        && view.scope.account == account_id
+                        && view.scope.thread == thread
+                        && view.scope.generation == generation
+                        && view.scope.privacy_revision == privacy_revision
+                        && view.message_id == message_id
+                        && view.request_id == request_id
+                        && poll_id.is_none_or(|id| id == view.poll_id)
+                        && matches!(view.close, CloseState::Sending)
+                }) else {
+                    return;
+                };
+                let detail = detail.filter(|_| poll_id == Some(view.poll_id));
+                let outcome = if matches!(outcome, PollCloseOutcome::Accepted)
+                    && !detail
+                        .as_ref()
+                        .is_some_and(|detail| detail.closed && !detail.close_pending)
+                {
+                    PollCloseOutcome::Unknown
+                } else {
+                    outcome
+                };
+                view.close = CloseState::Finished(outcome);
+                if let Some(detail) = detail {
                     view.state = ViewState::Loaded(detail);
                 }
             }
@@ -405,9 +498,17 @@ impl Polls {
             request_id: 1,
             state: ViewState::Loaded(detail),
             vote: VoteState::Ready,
+            close: CloseState::Ready,
             refresh_pending: false,
         });
         self.serial = 1;
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_close_confirmation(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.close = CloseState::Confirming;
+        }
     }
 
     #[cfg(test)]
@@ -472,7 +573,7 @@ impl Access<'_> {
             ViewState::Refreshing(detail) => (detail, false),
             _ => return,
         };
-        let can_choose = view.vote.can_choose(detail);
+        let can_choose = !view.close.blocks_voting() && view.vote.can_choose(detail);
         options(ui, detail, can_choose, enabled, &mut view.vote);
     }
 
@@ -485,6 +586,8 @@ impl Access<'_> {
             .view
             .as_mut()
             .filter(|view| view.matches(self.scope, message));
+        let mut vote = false;
+        let mut close = false;
         if let Some(view) = current {
             match view.state {
                 ViewState::Loading => {
@@ -497,11 +600,17 @@ impl Access<'_> {
                 ViewState::Failed(notice) => metadata(ui, notice),
                 ViewState::Loaded(ref detail) | ViewState::Refreshing(ref detail) => {
                     let enabled = self.worker.is_some() && !view.busy();
-                    if vote_controls(ui, detail, &mut view.vote, enabled) {
-                        self.submit_vote(ui, message, poll_id);
+                    if !view.close.blocks_voting() {
+                        vote = vote_controls(ui, detail, &mut view.vote, enabled);
                     }
+                    close = close_controls(ui, detail, &mut view.close, enabled);
                 }
             }
+        }
+        if vote {
+            self.submit_vote(ui, message, poll_id);
+        } else if close {
+            self.submit_close(ui, message, poll_id);
         }
         let current = self
             .polls
@@ -527,17 +636,22 @@ impl Access<'_> {
             self.polls.serial = self.polls.serial.wrapping_add(1);
             let request_id = self.polls.serial;
             let command = detail_command(self.scope, &message.id, request_id);
-            let state = if worker.submit(command).is_ok() {
-                ViewState::Loading
-            } else {
-                ViewState::Failed("Chưa gửi được yêu cầu xem bình chọn. Hãy thử lại.")
-            };
-            let vote = self
+            let view = self
                 .polls
                 .view
                 .take()
-                .filter(|view| view.matches(self.scope, message))
-                .map_or(VoteState::Ready, |view| view.vote);
+                .filter(|view| view.matches(self.scope, message));
+            let (previous, vote, close) = view.map_or_else(
+                || (ViewState::Loading, VoteState::Ready, CloseState::Ready),
+                |view| (view.state, view.vote, view.close),
+            );
+            let state = match (worker.submit(command).is_ok(), previous) {
+                (true, ViewState::Loaded(detail)) => ViewState::Refreshing(detail),
+                (true, _) => ViewState::Loading,
+                (false, _) => {
+                    ViewState::Failed("Chưa gửi được yêu cầu xem bình chọn. Hãy thử lại.")
+                }
+            };
             self.polls.view = Some(View {
                 scope: self.scope.clone(),
                 message_id: message.id.clone(),
@@ -545,6 +659,7 @@ impl Access<'_> {
                 state,
                 request_id,
                 vote,
+                close,
                 refresh_pending: false,
             });
             ui.ctx().request_repaint();
@@ -574,6 +689,7 @@ impl Access<'_> {
         if detail
             .closes_at_ms
             .is_some_and(|deadline| deadline <= now_ms())
+            || view.close.blocks_voting()
             || !view.vote.can_choose(detail)
             || (!detail.allow_multi_choices && selected.len() > 1)
         {
@@ -620,6 +736,101 @@ impl Access<'_> {
         };
         ui.ctx().request_repaint();
     }
+
+    fn submit_close(&mut self, ui: &egui::Ui, message: &Message, poll_id: u64) {
+        let Some(worker) = self.worker else { return };
+        let Some(view) = self.polls.view.as_mut().filter(|view| {
+            view.matches(self.scope, message)
+                && !view.busy()
+                && matches!(view.close, CloseState::Confirming)
+        }) else {
+            return;
+        };
+        let ViewState::Loaded(detail) = &view.state else {
+            return;
+        };
+        if !can_close(detail) {
+            return;
+        }
+        self.polls.serial = self.polls.serial.wrapping_add(1);
+        let request_id = self.polls.serial;
+        let command = LiveCommand::ClosePoll {
+            request_id,
+            generation: self.scope.generation,
+            thread: self.scope.thread.clone(),
+            message_id: message.id.clone(),
+            privacy_revision: self.scope.privacy_revision,
+            poll_id,
+        };
+        view.close = if worker.submit(command).is_ok() {
+            view.request_id = request_id;
+            view.vote = VoteState::Ready;
+            CloseState::Sending
+        } else {
+            CloseState::Finished(PollCloseOutcome::Unavailable)
+        };
+        ui.ctx().request_repaint();
+    }
+}
+
+fn can_close(detail: &PollDetails) -> bool {
+    !detail.closed
+        && detail.can_close
+        && !detail.close_pending
+        && detail
+            .closes_at_ms
+            .is_none_or(|deadline| deadline > now_ms())
+}
+
+fn close_controls(
+    ui: &mut egui::Ui,
+    detail: &PollDetails,
+    state: &mut CloseState,
+    enabled: bool,
+) -> bool {
+    match *state {
+        CloseState::Sending => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                metadata(ui, "Đang đóng bình chọn…");
+            });
+        }
+        CloseState::Finished(PollCloseOutcome::Accepted) => {
+            metadata(ui, "Zalo đã xác nhận bình chọn đã đóng.")
+        }
+        CloseState::Finished(PollCloseOutcome::Unknown) => metadata(ui, CLOSE_UNKNOWN),
+        CloseState::Finished(PollCloseOutcome::Unavailable) => {
+            metadata(ui, "Chưa thể đóng bình chọn. Hãy cập nhật và thử lại.")
+        }
+        _ if detail.close_pending => metadata(ui, CLOSE_UNKNOWN),
+        CloseState::Confirming if can_close(detail) => {
+            metadata(
+                ui,
+                "Sau khi đóng, thành viên sẽ không thể bỏ hoặc đổi phiếu.",
+            );
+            let mut confirm = false;
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                confirm = visuals::chip(ui, CONFIRM_CLOSE, true, enabled, CONFIRM_CLOSE).clicked();
+                cancel =
+                    visuals::chip(ui, "Hủy", false, true, "Hủy yêu cầu đóng bình chọn").clicked();
+            });
+            if cancel {
+                *state = CloseState::Ready;
+                ui.ctx().request_repaint();
+            }
+            return confirm;
+        }
+        CloseState::Ready
+            if can_close(detail)
+                && visuals::chip(ui, CLOSE_POLL, false, enabled, CLOSE_POLL).clicked() =>
+        {
+            *state = CloseState::Confirming;
+            ui.ctx().request_repaint();
+        }
+        _ => {}
+    }
+    false
 }
 
 pub(super) fn metadata(ui: &mut egui::Ui, text: &str) {
@@ -874,6 +1085,8 @@ mod tests {
             allow_multi_choices: false,
             can_vote: false,
             can_edit_vote: false,
+            can_close: false,
+            close_pending: false,
             joined: None,
             vote_pending: false,
         }
@@ -1199,6 +1412,92 @@ mod tests {
     #[test]
     fn vote_requires_choice_then_confirmation_and_ignores_wrong_completion() {
         verify_vote(false);
+    }
+
+    #[test]
+    fn closing_poll_requires_confirmation_and_uncertain_close_allows_refresh() {
+        let ctx = egui::Context::default();
+        visuals::install(&ctx);
+        let scope = scope();
+        let message = message();
+        let messages = std::slice::from_ref(&message);
+        let mut detail = details();
+        detail.closed = false;
+        detail.can_close = true;
+        detail.can_vote = true;
+        detail.joined = Some(false);
+        let mut polls = Polls::default();
+        polls.fixture(scope.clone(), &message, detail.clone());
+        let (worker, mut receiver, _) = LiveWorker::presentation_fixture("11");
+        let render = |polls: &mut Polls, events| {
+            vote_frame(
+                &ctx,
+                &message,
+                Access {
+                    scope: &scope,
+                    polls,
+                    worker: Some(&worker),
+                },
+                events,
+            )
+        };
+        let labels_include = |output: &egui::FullOutput, label| {
+            output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        })
+        };
+        {
+            let mut frame = |events| render(&mut polls, events);
+            let output = frame(Vec::new());
+            click_vote(&mut frame, &output, CLOSE_POLL);
+            let confirming = frame(Vec::new());
+            assert!(labels_include(&confirming, CONFIRM_CLOSE));
+            assert!(receiver.try_recv().is_err());
+            click_vote(&mut frame, &confirming, "Hủy");
+            let ready = frame(Vec::new());
+            assert!(receiver.try_recv().is_err());
+            click_vote(&mut frame, &ready, CLOSE_POLL);
+            let confirming = frame(Vec::new());
+            click_vote(&mut frame, &confirming, CONFIRM_CLOSE);
+        }
+        assert!(
+            matches!(receiver.try_recv().unwrap(), LiveCommand::ClosePoll {request_id: 2, poll_id: 81, thread, message_id, generation: 8, privacy_revision: 3} if thread == "g:22" && message_id == "901")
+        );
+        let completion = |request_id, outcome| LiveEvent::PollCloseFinished {
+            account_id: scope.account.clone(),
+            request_id,
+            generation: scope.generation,
+            thread: scope.thread.clone(),
+            message_id: message.id.clone(),
+            privacy_revision: scope.privacy_revision,
+            poll_id: Some(81),
+            outcome,
+            detail: None,
+        };
+        polls.observe(
+            completion(1, PollCloseOutcome::Unknown),
+            Some(&scope),
+            messages,
+        );
+        assert!(matches!(
+            polls.view.as_ref().unwrap().close,
+            CloseState::Sending
+        ));
+        polls.observe(
+            completion(2, PollCloseOutcome::Unknown),
+            Some(&scope),
+            messages,
+        );
+        let mut frame = |events| render(&mut polls, events);
+        let unknown = frame(Vec::new());
+        assert!(labels_include(&unknown, CLOSE_UNKNOWN));
+        assert!(!labels_include(&unknown, CLOSE_POLL));
+        assert!(labels_include(&unknown, "Gửi phiếu"));
+        click_vote(&mut frame, &unknown, "Cập nhật bình chọn");
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            LiveCommand::LoadPollDetail { request_id: 3, .. }
+        ));
     }
 
     #[test]

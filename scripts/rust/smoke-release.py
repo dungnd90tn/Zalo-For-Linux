@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 def require(condition, message):
     if not condition:
@@ -64,8 +64,21 @@ def main():
         require((count, accounts, threads) == (19, 1, 6), "repeated demo startup changed seeded message identity/count")
         require(len(originals) == 3, "legacy demo messages disappeared")
         with sqlite3.connect(data / "messages.sqlite3") as conn:
-            conn.executescript("DROP TABLE poll_creation_guards; PRAGMA user_version=28;")
+            conn.executescript("DROP TABLE poll_close_guards; PRAGMA user_version=29;")
+            conn.execute("INSERT INTO poll_creation_guards VALUES ('11','g:21',zeroblob(32))")
+            conn.execute("INSERT INTO poll_vote_guards VALUES ('11',8,'g:21','800',0)")
             conn.execute("INSERT INTO poll_vote_changes VALUES ('11',9,'g:21','801',zeroblob(32))")
+        require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 29 upgrade lost demo history")
+        with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
+            require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 29")
+            require(conn.execute("SELECT count(*) FROM poll_close_guards").fetchone()[0] == 0, "schema upgrade created an unintended poll close guard")
+            require(conn.execute("SELECT * FROM poll_creation_guards").fetchall() == [("11", "g:21", bytes(32))], "schema upgrade changed the existing poll creation guard")
+            require(conn.execute("SELECT * FROM poll_vote_guards").fetchall() == [("11", 8, "g:21", "800", 0)], "schema upgrade changed the existing vote guard")
+            require(conn.execute("SELECT * FROM poll_vote_changes").fetchall() == [("11", 9, "g:21", "801", bytes(32))], "schema upgrade changed the existing vote change guard")
+            preserved = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
+        require(preserved == originals, "poll close upgrade changed existing message contents")
+        with sqlite3.connect(data / "messages.sqlite3") as conn:
+            conn.executescript("DROP TABLE poll_creation_guards; DELETE FROM poll_vote_guards WHERE account_id='11' AND poll_id=8; PRAGMA user_version=28;")
         require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 28 upgrade lost demo history")
         with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
             require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 28")

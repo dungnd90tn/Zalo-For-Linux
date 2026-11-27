@@ -11,6 +11,34 @@ pub(crate) const SERVICE: &str = "group_poll";
 pub(crate) const PATH: &str = "/api/poll/detail";
 pub(crate) const VOTE_PATH: &str = "/api/poll/vote";
 pub(crate) const CREATE_PATH: &str = "/api/poll/create";
+pub(crate) const CLOSE_PATH: &str = "/api/poll/end";
+
+pub(crate) struct CloseEvidence {
+    pub creator: Option<String>,
+    pub closed: bool,
+}
+
+/// Mutating the poll requires a reply explicitly bound to the target group.
+pub(crate) fn close_evidence(
+    payload: &Value,
+    target: &Target,
+    poll_id: u64,
+) -> Option<CloseEvidence> {
+    wire::service_code(payload).ok()?;
+    let data = payload.get("data")?;
+    if target.kind != ThreadKind::Group
+        || wire::id_string(data.get("group_id")?).ok()? != target.remote_id
+        || exact_id(data.get("poll_id")?).ok()? != poll_id
+    {
+        return None;
+    }
+    Some(CloseEvidence {
+        creator: data
+            .get("creator")
+            .and_then(|value| wire::id_string(value).ok()),
+        closed: data.get("closed")?.as_bool()?,
+    })
+}
 
 pub(crate) fn create_parameters(
     target: &Target,
@@ -256,6 +284,8 @@ pub(crate) fn detail(
         results_withheld: hidden == Some(true) && joined != Some(true),
         allow_multi_choices: multi_choice == Some(true),
         can_edit_vote,
+        can_close: false,
+        close_pending: false,
         joined,
         can_vote,
         vote_pending: false,
@@ -438,6 +468,36 @@ mod tests {
             "closed":false,"is_anonymous":true,"is_hide_vote_preview":false,"joined":false,
             "options":[{"option_id":1,"content":"Thứ hai","votes":0,"voters":["private"]},
                 {"option_id":"2","content":"Thứ sáu","votes":8}]}})
+    }
+
+    #[test]
+    fn closure_requires_bound_group_poll_and_explicit_server_state() {
+        let group = Target::from_thread("g:22").unwrap();
+        let direct = Target::from_thread("d:22").unwrap();
+        let mut reply = payload();
+        reply["data"]["creator"] = json!(11);
+        reply["data"]["expired_time"] = json!(99);
+        assert!(detail(&reply, &group, 91, 100).unwrap().closed);
+        let expired = close_evidence(&reply, &group, 91).unwrap();
+        assert_eq!(expired.creator.as_deref(), Some("11"));
+        assert!(!expired.closed);
+
+        reply["data"]["closed"] = json!(true);
+        assert!(close_evidence(&reply, &group, 91).unwrap().closed);
+        assert!(close_evidence(&reply, &group, 92).is_none());
+        assert!(close_evidence(&reply, &direct, 91).is_none());
+        for id in [json!("23"), Value::Null] {
+            reply["data"]["group_id"] = id;
+            assert!(close_evidence(&reply, &group, 91).is_none());
+        }
+        reply["data"]["group_id"] = json!("22");
+        reply["data"]["creator"] = json!("11 ");
+        assert!(close_evidence(&reply, &group, 91)
+            .unwrap()
+            .creator
+            .is_none());
+        reply["data"]["closed"] = json!(1);
+        assert!(close_evidence(&reply, &group, 91).is_none());
     }
 
     #[test]

@@ -418,6 +418,7 @@ impl Privacy {
             | LiveEvent::PollNoticeChanged { thread, .. }
             | LiveEvent::PollDetail { thread, .. }
             | LiveEvent::PollCreated { thread, .. }
+            | LiveEvent::PollCloseFinished { thread, .. }
             | LiveEvent::PollVoteFinished { thread, .. } => {
                 if !self.list_visible(thread) {
                     return None;

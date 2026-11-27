@@ -2056,6 +2056,23 @@ checkboxes are visible together at the compact size. The all-feature suite
 passed 931 tests, and strict Clippy and 19 Python tooling tests passed.
 Real-account verification remains pending.
 
+### Closing an open group poll
+
+The TLS/WSS fixture checks creator and administrator permissions, rejects a
+regular member and stale scope, and ensures an already-closed poll does not
+dispatch a mutation. It verifies the encrypted form and requires an explicit
+closed response on a fresh read. A lost response can resolve through that
+read. An acknowledged operation that still reads open remains uncertain and
+cannot be sent a second time after restarting.
+
+SQLite tests cover the upgrade from schema 29, scope and notice aliases,
+and guarded group visibility. The compact UI test exercises confirmation,
+cancellation and updating after an uncertain result. The inline confirmation
+was reviewed in Light and Dark at 640×480 and 1200×780 with
+`ZALO_UI_FIXTURE_MEDIA=poll-vote-multi ZALO_UI_FIXTURE_POLL_CLOSE=confirm`.
+The all-feature library suite passed 936 tests and strict Clippy. All 19
+Python tooling tests passed. Real-account verification remains pending.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

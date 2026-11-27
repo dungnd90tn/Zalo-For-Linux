@@ -19,6 +19,23 @@ pub(super) enum CreateReply {
     Locked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CloseReply {
+    Creator,
+    Admin,
+    LostAfterClose,
+    StillOpen,
+    Forbidden,
+    AlreadyClosed,
+}
+
+impl CloseReply {
+    fn server_closed(self, sends: usize) -> bool {
+        self == Self::AlreadyClosed
+            || (sends > 0 && matches!(self, Self::Creator | Self::Admin | Self::LostAfterClose))
+    }
+}
+
 impl VoteReply {
     fn allows_multiple(self) -> bool {
         matches!(
@@ -101,8 +118,13 @@ pub(super) fn respond(
                 reply,
                 Reply::GroupPollCreate(CreateReply::Locked, ..)
             ));
+            let admins = if matches!(reply, Reply::GroupPollClose(CloseReply::Admin)) {
+                vec!["11"]
+            } else {
+                Vec::new()
+            };
             json!({"gridInfoMap":{"22":{"groupId":"22","type":1,"creatorId":"33",
-                "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":[],
+                "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":admins,
                 "setting":{"lockCreatePoll":locked}}}})
         }
         "/api/poll/create" => {
@@ -131,6 +153,29 @@ pub(super) fn respond(
                 CreateReply::Locked => panic!("the client sent a locked poll"),
             }
         }
+        "/api/poll/end" => {
+            let Reply::GroupPollClose(mode) = reply else {
+                panic!("unexpected poll closure");
+            };
+            assert!(!matches!(
+                mode,
+                CloseReply::Forbidden | CloseReply::AlreadyClosed
+            ));
+            assert!(headers.starts_with("POST "));
+            assert_eq!(query, "zpw_ver=681&zpw_type=24");
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("cookie: zpw_sek=synthetic"));
+            assert!(headers.contains("content-type: application/x-www-form-urlencoded"));
+            assert_eq!(
+                parameters(body),
+                json!({"poll_id":71,"imei":"native-fixture"})
+            );
+            assert_eq!(state.http_sends.fetch_add(1, Ordering::SeqCst), 0);
+            if mode == CloseReply::LostAfterClose {
+                return true;
+            }
+            json!({})
+        }
         "/api/poll/detail" => {
             assert!(headers.starts_with("GET "));
             assert!(query.starts_with("zpw_ver=681&zpw_type=24&"));
@@ -141,16 +186,28 @@ pub(super) fn respond(
                 parameters(query.as_bytes()),
                 json!({"poll_id":71,"imei":"native-fixture"})
             );
-            let (wrong_id, (first, second)) = match vote {
-                None => {
+            let (wrong_id, (first, second)) = match (vote, reply) {
+                (_, Reply::GroupPollClose(_)) => (false, (false, false)),
+                (None, _) => {
                     let response = state.http_sends.fetch_add(1, Ordering::SeqCst);
                     (response == 2, (response == 1, false))
                 }
-                Some(mode) => (false, mode.voted(state.http_sends.load(Ordering::SeqCst))),
+                (Some(mode), _) => (false, mode.voted(state.http_sends.load(Ordering::SeqCst))),
             };
             let multi = vote.is_some_and(VoteReply::allows_multiple);
+            let (creator, closed) = match reply {
+                Reply::GroupPollClose(mode) => (
+                    if matches!(mode, CloseReply::Admin | CloseReply::Forbidden) {
+                        "33"
+                    } else {
+                        "11"
+                    },
+                    mode.server_closed(state.http_sends.load(Ordering::SeqCst)),
+                ),
+                _ => ("33", false),
+            };
             json!({"poll_id":if wrong_id {72} else {71},"group_id":"22",
-                "question":"Nhóm chọn ngày nào?","closed":false,"is_anonymous":true,
+                "question":"Nhóm chọn ngày nào?","closed":closed,"creator":creator,"is_anonymous":true,
                 "is_hide_vote_preview":!vote.is_some_and(VoteReply::has_public_results),
                 "joined":first || second,"allow_multi_choices":multi,"expired_time":0,
                 "options":[{"option_id":1,"content":"Thứ bảy","votes":2,"voted":first},
@@ -210,6 +267,126 @@ fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
     }))
     .unwrap();
     Arc::new(synthetic_session(fixture.profile.clone(), config))
+}
+
+#[tokio::test]
+async fn actual_poll_closure_checks_role_and_server_state_and_never_resends_uncertain_end() {
+    use crate::app::live::PollCloseOutcome;
+
+    async fn matching(
+        events: &mut mpsc::Receiver<LiveEvent>,
+        accepts: impl Fn(&LiveEvent) -> bool,
+    ) -> LiveEvent {
+        loop {
+            let event = events.recv().await.expect("poll worker is running");
+            if let LiveEvent::Fault { error, .. } = &event {
+                panic!("poll closure fixture fault: {error}");
+            }
+            if accepts(&event) {
+                return event;
+            }
+        }
+    }
+
+    for (mode, outcome, sends) in [
+        (CloseReply::Creator, PollCloseOutcome::Accepted, 1),
+        (CloseReply::Admin, PollCloseOutcome::Accepted, 1),
+        (CloseReply::LostAfterClose, PollCloseOutcome::Accepted, 1),
+        (CloseReply::StillOpen, PollCloseOutcome::Unknown, 1),
+        (CloseReply::Forbidden, PollCloseOutcome::Unavailable, 0),
+        (CloseReply::AlreadyClosed, PollCloseOutcome::Unavailable, 0),
+    ] {
+        let fixture = Fixture::new(Reply::GroupPollClose(mode));
+        let session = session(&fixture);
+        let starts = if mode == CloseReply::StillOpen { 2 } else { 1 };
+        for restart in 0..starts {
+            let (commands, requests) = mpsc::channel(16);
+            let (events, mut incoming) = mpsc::channel(64);
+            let (stop, cancel) = watch::channel(false);
+            let actor = tokio::spawn(run_with_transports(
+                fixture.profile.clone(),
+                session.clone(),
+                requests,
+                events,
+                Arc::new(|| {}),
+                cancel,
+                fixture.transports(),
+            ));
+            tokio::time::timeout(Duration::from_secs(25), async {
+                let (mut revision, mut online, mut seeded) = (None, false, restart != 0);
+                while !online || !seeded || revision.is_none() {
+                    match matching(&mut incoming, |_| true).await {
+                        LiveEvent::PrivacyChanged {
+                            status: LivePrivacyStatus::Ready,
+                            revision: ready,
+                            ..
+                        } if ready > 1 => revision = Some(ready),
+                        LiveEvent::Connection { state: LiveConnection::Online, .. } => online = true,
+                        LiveEvent::Received { message, .. } if message.id == "910" => seeded = true,
+                        _ => {}
+                    }
+                }
+                let revision = revision.unwrap();
+                commands.send(LiveCommand::Load {
+                    generation: 1, thread: "g:22".into(), before: None,
+                }).await.unwrap();
+                matching(&mut incoming, |event| matches!(event, LiveEvent::Page { generation: 1, .. })).await;
+                let read = |request_id| LiveCommand::LoadPollDetail {
+                    request_id, generation: 1, thread: "g:22".into(),
+                    message_id: "910".into(), privacy_revision: revision,
+                };
+                let close = |request_id, privacy_revision, poll_id| LiveCommand::ClosePoll {
+                    request_id, generation: 1, thread: "g:22".into(),
+                    message_id: "910".into(), privacy_revision, poll_id,
+                };
+                commands.send(read(1)).await.unwrap();
+                let LiveEvent::PollDetail {detail: Some(detail), ..} = matching(
+                    &mut incoming, |event| matches!(event, LiveEvent::PollDetail {request_id: 1, ..}),
+                ).await else { panic!("missing poll details: {mode:?}") };
+                assert_eq!(detail.closed, mode == CloseReply::AlreadyClosed);
+                assert_eq!(detail.close_pending, restart != 0);
+                assert_eq!(detail.can_close, restart == 0 && !matches!(mode, CloseReply::AlreadyClosed | CloseReply::Forbidden));
+
+                for (id, command, expected) in [
+                    (2, close(2, revision - 1, 71), PollCloseOutcome::Unavailable),
+                    (3, close(3, revision, 72), PollCloseOutcome::Unavailable),
+                    (4, close(4, revision, 71), outcome),
+                ] {
+                    commands.send(command).await.unwrap();
+                    let LiveEvent::PollCloseFinished {account_id, thread, message_id, outcome, detail, ..} = matching(
+                        &mut incoming, |event| matches!(event, LiveEvent::PollCloseFinished {request_id, ..} if *request_id == id),
+                    ).await else { unreachable!() };
+                    assert_eq!((account_id.as_str(), thread.as_str(), message_id.as_str()), ("11", "g:22", "910"));
+                    if restart != 0 && id == 4 {
+                        assert!(matches!(outcome, PollCloseOutcome::Unknown | PollCloseOutcome::Unavailable));
+                    } else {
+                        assert_eq!(outcome, expected, "{mode:?}, request {id}");
+                    }
+                    if outcome == PollCloseOutcome::Accepted {
+                        let detail = detail.expect("confirmation came from fresh detail");
+                        assert!(detail.closed);
+                        assert!(!detail.close_pending);
+                        assert!(!detail.can_vote);
+                        assert!(!detail.can_close);
+                    }
+                }
+                commands.send(read(5)).await.unwrap();
+                let LiveEvent::PollDetail { detail: Some(detail), .. } = matching(
+                    &mut incoming, |event| matches!(event, LiveEvent::PollDetail {request_id: 5, ..}),
+                ).await else { panic!("missing details after poll closure: {mode:?}") };
+                assert_eq!(detail.closed, mode.server_closed(sends));
+                assert_eq!(detail.close_pending, mode == CloseReply::StillOpen);
+                assert!(!detail.can_close);
+            }).await.unwrap_or_else(|_| panic!("poll closure timed out: {mode:?}, restart {restart}"));
+            stop.send(true).unwrap();
+            actor.await.unwrap();
+        }
+        assert_eq!(
+            fixture.state.http_sends.load(Ordering::SeqCst),
+            sends,
+            "{mode:?}"
+        );
+    }
 }
 
 #[tokio::test]

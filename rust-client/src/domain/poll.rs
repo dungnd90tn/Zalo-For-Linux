@@ -103,6 +103,8 @@ pub struct PollDetails {
     pub allow_multi_choices: bool,
     pub can_vote: bool,
     pub can_edit_vote: bool,
+    pub can_close: bool,
+    pub close_pending: bool,
     pub joined: Option<bool>,
     pub vote_pending: bool,
 }
@@ -202,7 +204,8 @@ impl PollDetails {
                     || (!self.closed
                         && self.joined == Some(true)
                         && !self.vote_pending
-                        && self.options.iter().any(|option| option.voted))),
+                        && self.options.iter().any(|option| option.voted)))
+                && (!self.can_close || (!self.closed && !self.close_pending)),
             "Invalid poll details"
         );
         Ok(())

@@ -52,6 +52,10 @@ pub(crate) struct VerifiedGroup {
 }
 
 impl VerifiedGroup {
+    pub(crate) fn is_admin(&self, account: &str) -> bool {
+        account == self.owner || self.admins.contains(account)
+    }
+
     pub(crate) fn allows_mention_all(&self, limit: u32) -> bool {
         self.can_post && self.versions.len() <= limit as usize
     }

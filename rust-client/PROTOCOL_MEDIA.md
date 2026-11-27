@@ -74,6 +74,17 @@ conveys the group and poll IDs. The existing scoped detail request verifies
 membership and privacy before replacing data. The card defers refresh during
 selection, editing and submission, and keeps its last detail on read failure.
 
+The desktop offers early closure to the poll creator and group administrators
+(`main-startup.171f144ab54f0da65752.js`, lines 29576–29601). After explicit
+confirmation, it sends an encrypted form POST to `/api/poll/end` with `poll_id`
+and `imei` (N243117–243137, N401158–401164). Native checks a fresh matching
+poll detail and ordinary group membership before dispatch. Schema 30 reserves
+one closure per account, group and poll, including notices that refer to the
+same poll. A fresh detail response matching both the group and poll must
+explicitly confirm closure before the guard is cleared. An uncertain result
+stays blocked across restart. Reaching a scheduled deadline updates the
+card locally while closure confirmation still comes from the service.
+
 The PC composer creates polls with an encrypted form POST to
 `/api/poll/create` and `src: 1` (N50395, N401111–401124).
 The V3 dialog supplies trimmed strings and a Boolean `pinAct`

@@ -232,6 +232,13 @@ pub enum PollCreateOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollCloseOutcome {
+    Accepted,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickerOutcome {
     Accepted,
     Rejected,
@@ -349,6 +356,14 @@ pub enum LiveCommand {
         poll_id: u64,
         choices: Vec<(u64, String)>,
         previous: Option<Vec<(u64, String)>>,
+    },
+    ClosePoll {
+        request_id: u64,
+        generation: u64,
+        thread: String,
+        message_id: String,
+        privacy_revision: u64,
+        poll_id: u64,
     },
     CreatePoll {
         request_id: u64,
@@ -703,6 +718,17 @@ pub enum LiveEvent {
         outcome: PollVoteOutcome,
         detail: Option<crate::domain::poll::PollDetails>,
     },
+    PollCloseFinished {
+        account_id: String,
+        request_id: u64,
+        generation: u64,
+        thread: String,
+        message_id: String,
+        privacy_revision: u64,
+        poll_id: Option<u64>,
+        outcome: PollCloseOutcome,
+        detail: Option<crate::domain::poll::PollDetails>,
+    },
     PollCreated {
         account_id: String,
         request_id: u64,
@@ -1014,6 +1040,7 @@ impl LiveEvent {
             | Self::PollNoticeChanged { account_id, .. }
             | Self::PollDetail { account_id, .. }
             | Self::PollVoteFinished { account_id, .. }
+            | Self::PollCloseFinished { account_id, .. }
             | Self::PollCreated { account_id, .. }
             | Self::Recalled { account_id, .. }
             | Self::ForwardFinished { account_id, .. }
@@ -1338,6 +1365,19 @@ impl LiveWorker {
                                 && (choices.is_empty() || valid_choices(choices))
                         }
                     }
+            }
+            LiveCommand::ClosePoll {
+                request_id,
+                thread,
+                message_id,
+                poll_id,
+                ..
+            } => {
+                *request_id > 0
+                    && Target::from_thread(thread)
+                        .is_ok_and(|target| target.kind == ThreadKind::Group)
+                    && crate::protocol::messaging::numeric_id(message_id).is_ok()
+                    && (1..=crate::domain::poll::MAX_POLL_ID).contains(poll_id)
             }
             LiveCommand::CreatePoll {
                 request_id,
@@ -2548,6 +2588,7 @@ impl super::Model {
             | LiveEvent::PollNoticeChanged { .. }
             | LiveEvent::PollDetail { .. }
             | LiveEvent::PollVoteFinished { .. }
+            | LiveEvent::PollCloseFinished { .. }
             | LiveEvent::PollCreated { .. }
             | LiveEvent::RecallFinished { .. }
             | LiveEvent::DeleteForMeCapability { .. }

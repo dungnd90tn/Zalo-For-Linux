@@ -22,6 +22,10 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    pub(super) fn is_admin(&self, account: &str) -> bool {
+        self.roster.is_admin(account)
+    }
+
     pub(super) fn applies(&self, request: &Request, account: &str) -> bool {
         self.account == account
             && self.thread == request.thread

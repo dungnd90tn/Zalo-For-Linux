@@ -944,6 +944,7 @@ impl NativeApp {
             LiveEvent::PollDetail { .. }
                 | LiveEvent::PollDetailCapability { .. }
                 | LiveEvent::PollVoteFinished { .. }
+                | LiveEvent::PollCloseFinished { .. }
         ) {
             let scope = self.poll_scope(state);
             state
@@ -4174,6 +4175,9 @@ pub(in crate::ui) mod tests {
             };
             let counts_visible = mode == "poll-detail";
             let editable = matches!(mode, "poll-vote-edit" | "poll-vote-withdraw");
+            let close_scene = (mode == "poll-vote-multi")
+                .then(|| std::env::var("ZALO_UI_FIXTURE_POLL_CLOSE").ok())
+                .flatten();
             let results_withheld = matches!(mode, "poll-vote" | "poll-vote-multi")
                 && std::env::var_os("ZALO_UI_FIXTURE_POLL_HIDE_RESULTS").is_some();
             let options = [
@@ -4205,11 +4209,16 @@ pub(in crate::ui) mod tests {
                 allow_multi_choices: mode == "poll-vote-multi" || editable,
                 can_vote: matches!(mode, "poll-vote" | "poll-vote-multi"),
                 can_edit_vote: editable,
+                can_close: close_scene.is_some(),
+                close_pending: false,
                 joined: Some(editable),
                 vote_pending: mode == "poll-vote-unknown",
             });
             match mode {
                 "poll-vote" => polls.fixture_choices(&[1]),
+                "poll-vote-multi" if close_scene.as_deref() == Some("confirm") => {
+                    polls.fixture_close_confirmation();
+                }
                 "poll-vote-multi" if std::env::var_os("ZALO_UI_FIXTURE_POLL_REFRESH").is_some() => {
                     polls.fixture_refresh();
                 }

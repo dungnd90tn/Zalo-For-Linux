@@ -25,6 +25,9 @@ struct Request {
 #[derive(Clone)]
 enum Action {
     Read,
+    Close {
+        poll_id: u64,
+    },
     Vote {
         poll_id: u64,
         choices: Vec<(u64, String)>,
@@ -34,6 +37,7 @@ enum Action {
 
 enum Response {
     Detail(PollDetails),
+    Close(PollCloseOutcome, Option<PollDetails>),
     Vote(PollVoteOutcome, Option<PollDetails>),
 }
 
@@ -68,6 +72,25 @@ impl Request {
         poll_id: Option<u64>,
         result: Result<Response, &'static str>,
     ) -> Result<()> {
+        if matches!(self.action, Action::Close { .. }) {
+            let (outcome, detail) = match result {
+                Ok(Response::Close(outcome, detail)) => (outcome, detail),
+                _ => (PollCloseOutcome::Unavailable, None),
+            };
+            return events
+                .emit(LiveEvent::PollCloseFinished {
+                    account_id: events.account.clone(),
+                    request_id: self.id,
+                    generation: self.generation,
+                    thread: self.group.thread.clone(),
+                    message_id: self.message_id,
+                    privacy_revision: self.group.privacy_revision,
+                    poll_id,
+                    outcome,
+                    detail,
+                })
+                .await;
+        }
         if matches!(self.action, Action::Vote { .. }) {
             let (outcome, detail) = match result {
                 Ok(Response::Vote(outcome, detail)) => (outcome, detail),
@@ -90,7 +113,9 @@ impl Request {
         let (poll_id, detail, notice) = match result {
             Ok(Response::Detail(detail)) => (poll_id, Some(detail), None),
             Err(notice) => (None, None, Some(notice)),
-            Ok(Response::Vote(..)) => unreachable!("read-only request returned a vote"),
+            Ok(Response::Close(..) | Response::Vote(..)) => {
+                unreachable!("read-only request returned a mutation result")
+            }
         };
         events
             .emit(LiveEvent::PollDetail {
@@ -172,6 +197,15 @@ struct Snapshot {
     detail: PollDetails,
     expiry: Option<i64>,
     selection: Option<([u8; 32], bool)>,
+    close_evidence: Option<poll::CloseEvidence>,
+}
+
+impl Snapshot {
+    fn server_closed(&self) -> bool {
+        self.close_evidence
+            .as_ref()
+            .is_some_and(|proof| proof.closed)
+    }
 }
 
 struct Task {
@@ -205,6 +239,7 @@ impl Task {
         let detail = poll::detail(&response, &self.target, self.poll_id, now_ms())?;
         Ok(Snapshot {
             selection: poll::confirmed_vote_selection(&response, &detail),
+            close_evidence: poll::close_evidence(&response, &self.target, self.poll_id),
             detail,
             expiry: poll::expiry(&response),
         })
@@ -218,15 +253,22 @@ impl Task {
             && request.group.permits(&self.policy))
     }
 
-    async fn apply_vote_state(&self, request: &Request, snapshot: &mut Snapshot) -> Result<()> {
+    async fn apply_state(
+        &self,
+        request: &Request,
+        membership: &group_roster::Proof,
+        snapshot: &mut Snapshot,
+    ) -> Result<()> {
         let account = self.session.account_id().to_owned();
+        let thread = request.group.thread.clone();
         let poll_id = self.poll_id;
-        let (mut state, mut change) = self
+        let (mut state, mut change, mut close_pending) = self
             .database
             .call_with(StorageOperation::LoadHistory, move |store| {
                 Ok((
                     store.poll_vote_state(&account, poll_id)?,
                     store.poll_change_digest(&account, poll_id)?,
+                    store.poll_close_pending(&account, &thread, poll_id)?,
                 ))
             })
             .await?;
@@ -246,17 +288,145 @@ impl Task {
                 }
             }
         }
-        let detail = &mut snapshot.detail;
-        if state == Some(PollVoteState::Pending) && detail.joined == Some(true) {
+        if state == Some(PollVoteState::Pending) && snapshot.detail.joined == Some(true) {
             request
                 .settle_vote(self, PollVoteSettlement::Joined)
                 .await?;
             state = Some(PollVoteState::Joined);
         }
+        if close_pending && snapshot.server_closed() && self.release_close(request, true).await? {
+            close_pending = false;
+        }
+        let account = self.session.account_id();
+        let detail = &mut snapshot.detail;
+        detail.close_pending = close_pending;
+        detail.can_close = !close_pending
+            && !detail.closed
+            && poll::current(snapshot.expiry, now_ms())
+            && membership.applies(&request.group, account)
+            && request.group.permits(&self.policy)
+            && snapshot.close_evidence.as_ref().is_some_and(|proof| {
+                proof.creator.as_deref() == Some(account) || membership.is_admin(account)
+            });
         detail.vote_pending = change.is_some() || state == Some(PollVoteState::Pending);
         detail.can_vote &= !detail.vote_pending && state.is_none();
         detail.can_edit_vote &= !detail.vote_pending;
         Ok(())
+    }
+
+    async fn release_close(&self, request: &Request, confirmed: bool) -> Result<bool> {
+        let account = self.session.account_id().to_owned();
+        let request = request.clone();
+        let policy = self.policy.clone();
+        let poll_id = self.poll_id;
+        self.database
+            .call_with(StorageOperation::PersistAck, move |store| {
+                let thread = &request.group.thread;
+                if confirmed
+                    && (!request.group.permits(&policy)
+                        || store.poll_detail_target(&account, thread, &request.message_id)?
+                            != Some(poll_id))
+                {
+                    return Ok(false);
+                }
+                store.release_poll_close(&account, thread, poll_id)?;
+                Ok(true)
+            })
+            .await
+    }
+
+    async fn run_close(
+        &self,
+        request: &Request,
+        membership: &group_roster::Proof,
+        read_url: Url,
+        mut snapshot: Snapshot,
+    ) -> Result<Response> {
+        if snapshot.detail.close_pending {
+            return Ok(Response::Close(
+                PollCloseOutcome::Unknown,
+                Some(snapshot.detail),
+            ));
+        }
+        if !snapshot.detail.can_close {
+            return Ok(Response::Close(
+                PollCloseOutcome::Unavailable,
+                Some(snapshot.detail),
+            ));
+        }
+        if !self.scope_is_current(request).await? {
+            return Ok(Response::Close(PollCloseOutcome::Unavailable, None));
+        }
+        let (url, body) = group_roster::prepare_post(
+            &self.session,
+            poll::SERVICE,
+            poll::CLOSE_PATH,
+            poll::parameters(self.poll_id, self.session.imei())?,
+        )?;
+        let account = self.session.account_id().to_owned();
+        let thread = request.group.thread.clone();
+        let message = request.message_id.clone();
+        let poll_id = self.poll_id;
+        let reserved = self
+            .database
+            .call_with(StorageOperation::PrepareOutgoing, move |store| {
+                store.reserve_poll_close(&account, &thread, &message, poll_id)
+            })
+            .await?;
+        if !reserved {
+            self.apply_state(request, membership, &mut snapshot).await?;
+            let outcome = if snapshot.detail.close_pending {
+                PollCloseOutcome::Unknown
+            } else {
+                PollCloseOutcome::Unavailable
+            };
+            return Ok(Response::Close(outcome, Some(snapshot.detail)));
+        }
+
+        if !matches!(self.scope_is_current(request).await, Ok(true))
+            || !membership.applies(&request.group, self.session.account_id())
+            || !poll::current(snapshot.expiry, now_ms())
+        {
+            self.release_close(request, false).await?;
+            return Ok(Response::Close(PollCloseOutcome::Unavailable, None));
+        }
+        // The receipt does not prove that state changed. A lost reply may
+        // mean it did, so retain the reservation until a scoped read.
+        let _ = tokio::time::timeout(
+            DEADLINE,
+            authenticated_request(&self.vote_client, &self.session, url, Some(body)),
+        )
+        .await;
+        let latest = if matches!(self.scope_is_current(request).await, Ok(true)) {
+            tokio::time::timeout(DEADLINE, self.read(read_url))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            None
+        };
+        let Some(mut latest) = latest else {
+            return Ok(Response::Close(PollCloseOutcome::Unknown, None));
+        };
+        if self
+            .apply_state(request, membership, &mut latest)
+            .await
+            .is_err()
+        {
+            return Ok(Response::Close(PollCloseOutcome::Unknown, None));
+        }
+        if latest.server_closed() && !latest.detail.close_pending {
+            return Ok(Response::Close(
+                PollCloseOutcome::Accepted,
+                Some(latest.detail),
+            ));
+        }
+        latest.detail.can_close = false;
+        latest.detail.close_pending = true;
+        Ok(Response::Close(
+            PollCloseOutcome::Unknown,
+            Some(latest.detail),
+        ))
     }
 
     async fn reserve(&self, request: &Request, reservation: Reservation) -> Result<bool> {
@@ -302,7 +472,13 @@ impl Task {
             Ok::<_, anyhow::Error>((membership, snapshot))
         })
         .await??;
-        self.apply_vote_state(request, &mut snapshot).await?;
+        self.apply_state(request, &membership, &mut snapshot)
+            .await?;
+        if matches!(request.action, Action::Close { .. }) {
+            return self
+                .run_close(request, &membership, read_url, snapshot)
+                .await;
+        }
         let Action::Vote {
             choices, previous, ..
         } = &request.action
@@ -365,7 +541,8 @@ impl Task {
             return Ok(Response::Vote(PollVoteOutcome::Unavailable, None));
         }
         if !self.reserve(request, reservation).await? {
-            self.apply_vote_state(request, &mut snapshot).await?;
+            self.apply_state(request, &membership, &mut snapshot)
+                .await?;
             return Ok(Response::Vote(
                 if snapshot.detail.vote_pending {
                     PollVoteOutcome::Unknown
@@ -400,7 +577,10 @@ impl Task {
             latest = self.read(read_url).await.ok();
         }
         if let Some(mut snapshot) = latest {
-            if self.apply_vote_state(request, &mut snapshot).await.is_ok()
+            if self
+                .apply_state(request, &membership, &mut snapshot)
+                .await
+                .is_ok()
                 && !snapshot.detail.vote_pending
             {
                 let confirmed = match reservation {
@@ -530,6 +710,21 @@ impl Polls {
                     previous,
                 },
             ),
+            LiveCommand::ClosePoll {
+                request_id,
+                generation,
+                thread,
+                message_id,
+                privacy_revision,
+                poll_id,
+            } => (
+                request_id,
+                generation,
+                thread,
+                message_id,
+                privacy_revision,
+                Action::Close { poll_id },
+            ),
             command => return Ok(Some(command)),
         };
         let selected = self
@@ -565,7 +760,11 @@ impl Polls {
             request.finish(events, None, Err(UNAVAILABLE)).await?;
             return Ok(None);
         };
-        if matches!(request.action, Action::Vote {poll_id: expected, ..} if expected != poll_id) {
+        if matches!(
+            request.action,
+            Action::Close { poll_id: expected } | Action::Vote { poll_id: expected, .. }
+                if expected != poll_id
+        ) {
             request.finish(events, None, Err(UNAVAILABLE)).await?;
             return Ok(None);
         }

@@ -41,6 +41,8 @@ Trong bản đang phát triển, với bình chọn đang mở và công khai k�
 
 Thẻ bình chọn đang mở tự tải lại khi nhận thông báo khớp từ Zalo. Ứng dụng đợi thao tác chọn, sửa hoặc gửi phiếu kết thúc rồi mới cập nhật.
 
+Người tạo bình chọn, trưởng nhóm hoặc quản trị viên đủ quyền có thể chọn **Đóng bình chọn** và xác nhận để kết thúc trước hạn. Nếu chưa rõ kết quả, dùng **Cập nhật bình chọn** để đọc lại trạng thái từ Zalo.
+
 Trong bản đang phát triển, dùng biểu tượng **Tạo bình chọn** trên thanh soạn tin của nhóm để nhập câu hỏi và từ 2 đến 30 phương án. Ba tùy chọn **Chọn nhiều**, **Ẩn danh** và **Ẩn kết quả trước khi bỏ phiếu** hoạt động độc lập. Tùy chọn ẩn kết quả chỉ cho xem số phiếu sau khi Zalo xác nhận người xem đã bỏ phiếu. Mục **Thời hạn** có bốn mốc nhanh, chế độ không giới hạn và **Ngày giờ tùy chọn**. Nhập ngày theo `DD/MM/YYYY` và giờ theo `HH:MM` trên thiết bị. Nếu ứng dụng báo chưa rõ kết quả, hãy kiểm tra tin nhắn trong nhóm. Ứng dụng chặn gửi lại cùng bản nháp và cài đặt qua cả lần mở lại.
 
 ## Ảnh chụp giao diện

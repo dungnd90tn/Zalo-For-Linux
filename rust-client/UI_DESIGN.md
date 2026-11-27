@@ -127,6 +127,8 @@ Nút micro bắt đầu ghi âm khi phiên Zalo và Linux hỗ trợ. Khay ghi �
 
 Thẻ bình chọn đã tải chi tiết hiện mốc đóng còn hiệu lực theo giờ thiết bị. Khi đến hạn, thẻ giữ phương án và số phiếu đã tải, dừng thao tác bỏ hoặc đổi phiếu và giữ chỉ báo của lượt gửi đang chờ phản hồi.
 
+Với bình chọn đang mở và quyền phù hợp, nút **Đóng bình chọn** mở bước xác nhận ngay trên thẻ. **Hủy** trở về thẻ đang xem. Khi chưa rõ kết quả, thẻ giữ **Cập nhật bình chọn** để đối chiếu với Zalo và khóa yêu cầu đóng tiếp theo cho cùng bình chọn.
+
 Khi bình chọn bật ẩn kết quả, thẻ hiện dòng **Kết quả ẩn với người chưa bỏ phiếu** cho đến khi phản hồi chi tiết từ Zalo xác nhận người xem đã bỏ phiếu. Khi chưa có đủ thông tin về cài đặt, thẻ dùng nhãn chờ số phiếu chung.
 
 Với bình chọn còn mở mà tài khoản chưa tham gia, chọn phương án rồi bấm **Gửi phiếu**. Bình chọn một lựa chọn dùng nút radio. Bình chọn nhiều lựa chọn dùng ô đánh dấu, có thể bỏ dấu trước khi gửi và cần ít nhất một phương án. Thẻ phân biệt phiếu đã xác nhận, lượt tham gia đã xác nhận, phiếu bị từ chối và kết quả chưa rõ. Dùng **Cập nhật bình chọn** để đối chiếu toàn bộ phương án khi kết quả chưa rõ. Chi tiết và lựa chọn chỉ tồn tại trong phạm vi tài khoản, hội thoại, trang và quyền riêng tư hiện tại. Thao tác giữ nguyên bản nháp.
