@@ -2026,6 +2026,21 @@ to the top of the compact card. The all-feature suite passed 927 tests and
 strict Clippy. Release smoke passed with schema 29. Real-account closing
 remains unverified.
 
+### Custom poll closing date and time
+
+The compact UI test selects the custom mode, enters an invalid date and
+confirms that no request is queued. It reopens the dialog, verifies the
+original input is present, corrects the date and time, and checks the exact
+timestamp in the command. Calendar tests cover leap years, invalid syntax,
+and local times that are skipped or repeated during an offset change.
+Timezone tests use a separate process so the rest of the suite keeps its
+own timezone. The backend keeps using the existing deadline field and
+schema 29. The `ZALO_UI_FIXTURE_POLL_CUSTOM=1` X11 scene was checked in Light
+and Dark at 640×480 and 1200×780. Both date and time inputs and the action
+footer remain visible at the compact size. The all-feature suite passed
+930 Rust tests, strict Clippy and 19 Python tooling tests. Real-account
+verification remains pending.
+
 ## Forwarding direct text to ordinary groups
 
 The mixed TLS/WSS fixture selected a friend and a group with the same numeric

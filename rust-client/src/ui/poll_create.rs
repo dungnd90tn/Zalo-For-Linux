@@ -2,6 +2,7 @@
 use super::{
     dialog,
     group_members::Scope,
+    poll_time::parse_local,
     polls::{deadline_label, now_ms},
     visuals, NativeApp,
 };
@@ -16,7 +17,9 @@ use std::time::Duration;
 
 const CREATE: &str = "Tạo bình chọn";
 const UNLIMITED: &str = "Không giới hạn";
+const CUSTOM_DEADLINE: &str = "Ngày giờ tùy chọn";
 const DEADLINE_PASSED: &str = "Thời hạn đã qua. Chọn thời hạn mới để tạo bình chọn.";
+const INVALID_DEADLINE: &str = "Ngày giờ chưa hợp lệ hoặc bị trùng trong múi giờ thiết bị.";
 const DEADLINE_PRESETS: [(&str, i64); 4] = [
     ("Sau 15 phút", 15 * 60_000),
     ("Sau 1 giờ", 60 * 60_000),
@@ -46,10 +49,77 @@ struct View {
     open: bool,
     focus_question: bool,
     status: Status,
+    custom_deadline: Option<CustomDeadline>,
+}
+
+struct CustomDeadline {
+    date: String,
+    time: String,
+    reveal: bool,
+}
+
+impl View {
+    fn deadline_error(&self, now: i64) -> Option<&'static str> {
+        if self.custom_deadline.is_some() && self.draft.closes_at_ms.is_none() {
+            Some(INVALID_DEADLINE)
+        } else if !self.draft.deadline_is_future(now) {
+            Some(DEADLINE_PASSED)
+        } else {
+            None
+        }
+    }
+
+    fn select_custom_deadline(&mut self, now: i64) {
+        if let Some(custom) = &mut self.custom_deadline {
+            custom.reveal = true;
+            return;
+        }
+        let initial = self
+            .draft
+            .closes_at_ms
+            .unwrap_or_else(|| now.saturating_add(DEADLINE_PRESETS[0].1));
+        let (date, time) = super::local_parts(initial)
+            .map(|parts| {
+                (
+                    format!(
+                        "{:02}/{:02}/{:04}",
+                        parts.tm_mday,
+                        parts.tm_mon + 1,
+                        parts.tm_year + 1900
+                    ),
+                    format!("{:02}:{:02}", parts.tm_hour, parts.tm_min),
+                )
+            })
+            .unwrap_or_default();
+        self.draft.closes_at_ms = parse_local(&date, &time);
+        self.custom_deadline = Some(CustomDeadline {
+            date,
+            time,
+            reveal: true,
+        });
+    }
+
+    fn select_deadline(&mut self, deadline: Option<i64>) {
+        if self.custom_deadline.take().is_some() {
+            self.clear_custom_editor_state();
+        }
+        self.draft.closes_at_ms = deadline;
+    }
+
+    fn clear_custom_editor_state(&self) {
+        self.ctx.data_mut(|data| {
+            for field in ["deadline_date", "deadline_time"] {
+                data.remove::<egui::widgets::text_edit::TextEditState>(self.editor_id.with(field));
+            }
+        });
+    }
 }
 
 impl Drop for View {
     fn drop(&mut self) {
+        if self.custom_deadline.is_some() {
+            self.clear_custom_editor_state();
+        }
         self.ctx.data_mut(|data| {
             data.remove::<egui::widgets::text_edit::TextEditState>(self.editor_id.with("question"));
             for id in &self.option_ids {
@@ -108,7 +178,11 @@ impl CreatePoll {
         self.sync(Some(&scope));
         if let Some(view) = &mut self.view {
             view.open = true;
-            view.focus_question = view.status.can_submit();
+            if let Some(custom) = &mut view.custom_deadline {
+                custom.reveal = view.status.can_submit();
+            } else {
+                view.focus_question = view.status.can_submit();
+            }
             return;
         }
         self.editor_id = self.editor_id.wrapping_add(1);
@@ -129,6 +203,7 @@ impl CreatePoll {
             focus_option: false,
             open: true,
             focus_question: true,
+            custom_deadline: None,
         });
     }
 
@@ -149,6 +224,9 @@ impl CreatePoll {
         view.draft.allow_multi_choices = true;
         if std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE").is_some() {
             view.draft.closes_at_ms = Some(FIXTURE_NOW_MS + 60 * 60_000);
+        }
+        if std::env::var_os("ZALO_UI_FIXTURE_POLL_CUSTOM").is_some() {
+            view.select_custom_deadline(FIXTURE_NOW_MS);
         }
     }
 
@@ -196,15 +274,6 @@ impl CreatePoll {
             return;
         };
         let can_edit = view.status.can_submit();
-        let deadline_valid = view.draft.deadline_is_future(now);
-        if let Some(deadline) = view
-            .draft
-            .closes_at_ms
-            .filter(|_| can_edit && deadline_valid)
-        {
-            let delay = deadline.saturating_sub(now).min(60_000);
-            ctx.request_repaint_after(Duration::from_millis(delay as u64));
-        }
         let mut submit = false;
         let mut close = false;
         let response = dialog::show(ctx, "group_poll_create", CREATE, 440.0, false, |ui| {
@@ -212,29 +281,31 @@ impl CreatePoll {
                 if let Some(status) = notice(view.status, available) {
                     ui.label(status);
                 }
-                if can_edit && !deadline_valid {
+                if can_edit && view.custom_deadline.is_none() && view.deadline_error(now).is_some()
+                {
                     ui.colored_label(crate::theme::palette(ctx).error, DEADLINE_PASSED);
                 }
                 if view.status == Status::Accepted {
                     return;
                 }
-                ui.add_enabled_ui(can_edit, |ui| edit_form(ui, view, title));
+                ui.add_enabled_ui(can_edit, |ui| edit_form(ui, view, title, now));
             });
             dialog::footer(ui, |ui| {
                 if can_edit {
+                    let deadline_error = view.deadline_error(now);
                     let draft_valid = view.draft.validated().is_ok();
                     submit = visuals::primary_button(
                         ui,
-                        available && draft_valid && deadline_valid,
+                        available && draft_valid && deadline_error.is_none(),
                         CREATE,
                         vec2(120.0, 44.0),
                     )
                     .on_disabled_hover_text(if !available {
                         "Cần kết nối Zalo để tạo bình chọn."
-                    } else if !deadline_valid {
-                        DEADLINE_PASSED
                     } else {
-                        "Nhập câu hỏi và ít nhất hai phương án khác nhau trong giới hạn."
+                        deadline_error.unwrap_or(
+                            "Nhập câu hỏi và ít nhất hai phương án khác nhau trong giới hạn.",
+                        )
                     })
                     .clicked();
                 }
@@ -252,6 +323,14 @@ impl CreatePoll {
                 }
             });
         });
+        if let Some(deadline) = view
+            .draft
+            .closes_at_ms
+            .filter(|_| can_edit && view.deadline_error(now).is_none())
+        {
+            let delay = deadline.saturating_sub(now).min(60_000);
+            ctx.request_repaint_after(Duration::from_millis(delay as u64));
+        }
         if response.closed || close {
             ctx.memory_mut(|memory| memory.close_popup());
             if view.status == Status::Accepted {
@@ -259,7 +338,7 @@ impl CreatePoll {
             } else {
                 view.open = false;
             }
-        } else if submit && view.draft.deadline_is_future(now) {
+        } else if submit && view.deadline_error(now).is_none() {
             if let (Some(worker), Ok(draft)) = (worker, view.draft.validated()) {
                 self.serial = self.serial.wrapping_add(1);
                 let request_id = self.serial;
@@ -296,7 +375,9 @@ fn deadline_picker(ui: &mut egui::Ui, view: &mut View, now: i64) {
             )
         })
         .unwrap_or_else(|| {
-            if selected.is_some() {
+            if view.custom_deadline.is_some() {
+                CUSTOM_DEADLINE.into()
+            } else if selected.is_some() {
                 "Đã đặt thời hạn".into()
             } else {
                 format!("Thời hạn · {UNLIMITED}")
@@ -308,6 +389,7 @@ fn deadline_picker(ui: &mut egui::Ui, view: &mut View, now: i64) {
     );
     let response = egui::ComboBox::from_id_salt(view.editor_id.with("deadline"))
         .width(174.0)
+        .height(240.0)
         .selected_text(title)
         .truncate()
         .icon(|ui, rect, visuals, open, _| {
@@ -320,13 +402,20 @@ fn deadline_picker(ui: &mut egui::Ui, view: &mut View, now: i64) {
         })
         .show_ui(ui, |ui| {
             ui.spacing_mut().interact_size.y = 32.0;
-            if ui.selectable_label(selected.is_none(), UNLIMITED).clicked() {
-                view.draft.closes_at_ms = None;
+            let custom = view.custom_deadline.is_some();
+            if ui
+                .selectable_label(selected.is_none() && !custom, UNLIMITED)
+                .clicked()
+            {
+                view.select_deadline(None);
             }
             for (label, offset) in DEADLINE_PRESETS {
                 if ui.selectable_label(false, label).clicked() {
-                    view.draft.closes_at_ms = Some(now.saturating_add(offset));
+                    view.select_deadline(Some(now.saturating_add(offset)));
                 }
+            }
+            if ui.selectable_label(custom, CUSTOM_DEADLINE).clicked() {
+                view.select_custom_deadline(now);
             }
         })
         .response;
@@ -360,7 +449,7 @@ fn notice(status: Status, available: bool) -> Option<&'static str> {
     }
 }
 
-fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str) {
+fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str, now: i64) {
     let colors = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     let margin = egui::Margin::symmetric(10.0, 10.0);
@@ -390,6 +479,9 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str) {
         );
         ui.checkbox(&mut view.draft.anonymous, "Bình chọn ẩn danh");
     });
+    if view.custom_deadline.is_some() {
+        custom_deadline_fields(ui, view, now);
+    }
     let count = view.draft.options.len();
     let added = ui
         .horizontal(|ui| {
@@ -451,6 +543,63 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str) {
         view.next_option_id = view.next_option_id.wrapping_add(1);
         view.focus_option = true;
         ui.ctx().request_repaint();
+    }
+}
+
+fn custom_deadline_fields(ui: &mut egui::Ui, view: &mut View, now: i64) {
+    let Some(custom) = &mut view.custom_deadline else {
+        return;
+    };
+    ui.separator();
+    ui.label(RichText::new("Đóng theo giờ thiết bị").strong());
+    let reveal = std::mem::take(&mut custom.reveal);
+    let margin = egui::Margin::symmetric(10.0, 10.0);
+    let input = ui.horizontal(|ui| {
+        let date = ui
+            .vertical(|ui| {
+                let label = ui.label("Ngày · DD/MM/YYYY");
+                ui.add(
+                    egui::TextEdit::singleline(&mut custom.date)
+                        .id(view.editor_id.with("deadline_date"))
+                        .desired_width(145.0)
+                        .min_size(vec2(0.0, 44.0))
+                        .margin(margin)
+                        .char_limit(24),
+                )
+                .labelled_by(label.id)
+            })
+            .inner;
+        let time = ui
+            .vertical(|ui| {
+                let label = ui.label("Giờ · HH:MM");
+                ui.add(
+                    egui::TextEdit::singleline(&mut custom.time)
+                        .id(view.editor_id.with("deadline_time"))
+                        .desired_width(90.0)
+                        .min_size(vec2(0.0, 44.0))
+                        .margin(margin)
+                        .char_limit(16),
+                )
+                .labelled_by(label.id)
+            })
+            .inner;
+        if reveal && ui.is_enabled() {
+            date.request_focus();
+        }
+        date.changed() || time.changed()
+    });
+    if input.inner {
+        view.draft.closes_at_ms = parse_local(&custom.date, &custom.time);
+    }
+    if reveal {
+        input
+            .response
+            .scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if ui.is_enabled() {
+        if let Some(error) = view.deadline_error(now) {
+            ui.colored_label(crate::theme::palette(ui.ctx()).error, error);
+        }
     }
 }
 
@@ -793,5 +942,89 @@ mod tests {
             panic!("expected scheduled poll");
         };
         assert_eq!(draft.closes_at_ms, Some(deadline));
+    }
+
+    #[test]
+    fn custom_deadline_preserves_invalid_input_and_only_submits_the_corrected_time() {
+        let ctx = egui::Context::default();
+        visuals::install(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
+        let scope = Scope {
+            account: "11".into(),
+            auth: Some(3),
+            thread: "g:22".into(),
+            generation: 5,
+            privacy_revision: 7,
+        };
+        let mut form = CreatePoll::default();
+        form.open(scope.clone(), &ctx);
+        let view = form.view.as_mut().unwrap();
+        view.draft.question = "Họp lúc nào?".into();
+        view.draft.options = vec!["Thứ Hai".into(), "Thứ Tư".into()];
+        let (worker, mut commands, _events) = LiveWorker::presentation_fixture(&scope.account);
+
+        {
+            let mut frame = |events| render(&ctx, &mut form, &worker, events);
+            frame(Vec::new());
+            let output = frame(Vec::new());
+            click(&mut frame, &output, "Thời hạn · Không giới hạn");
+            let output = frame(Vec::new());
+            click(&mut frame, &output, CUSTOM_DEADLINE);
+            frame(Vec::new());
+        }
+        let custom = form
+            .view
+            .as_ref()
+            .unwrap()
+            .custom_deadline
+            .as_ref()
+            .unwrap();
+        let prefilled_date = custom.date.clone();
+        let prefilled_time = custom.time.clone();
+        let replace = |text: &str| {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text(text.into()),
+            ]
+        };
+
+        {
+            let mut frame = |events| render(&ctx, &mut form, &worker, events);
+            let output = frame(Vec::new());
+            click(&mut frame, &output, &prefilled_date);
+            let output = frame(replace("31/02/2032"));
+            let output = click(&mut frame, &output, CREATE);
+            assert!(commands.try_recv().is_err());
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == INVALID_DEADLINE
+            )));
+            click(&mut frame, &output, "Đóng");
+        }
+        assert!(!form.is_open());
+        let view = form.view.as_ref().unwrap();
+        assert_eq!(view.custom_deadline.as_ref().unwrap().date, "31/02/2032");
+        assert_eq!(view.draft.closes_at_ms, None);
+        form.open(scope, &ctx);
+
+        let mut frame = |events| render(&ctx, &mut form, &worker, events);
+        frame(Vec::new());
+        let output = frame(Vec::new());
+        click(&mut frame, &output, "31/02/2032");
+        let output = frame(replace("28/02/2032"));
+        click(&mut frame, &output, &prefilled_time);
+        let output = frame(replace("10:20"));
+        click(&mut frame, &output, CREATE);
+        let LiveCommand::CreatePoll { draft, .. } = commands.try_recv().unwrap() else {
+            panic!("expected poll with a custom deadline");
+        };
+        let expected = parse_local("28/02/2032", "10:20").unwrap();
+        assert_eq!(draft.closes_at_ms, Some(expected));
     }
 }

@@ -80,10 +80,12 @@ The V3 dialog supplies trimmed strings and a Boolean `pinAct`
 (N476577–476627 and `main-startup.171f144ab54f0da65752.js`, lines 29601–29624).
 Native supports 2–30 distinct options, a 200 UTF-16 unit question and
 120 UTF-16 units per option. It exposes multiple choice, anonymity and
-closing-time presets. The desktop date picker passes `Date.getTime()`
-as the absolute Unix timestamp in milliseconds and uses `0` for no deadline
-(N476488–476529, N476622). Native preserves the selected timestamp through
-submission and checks it again immediately before dispatch. A loaded card
+closing-time presets and a custom closing date and time. The desktop date
+picker passes `Date.getTime()` as the absolute Unix timestamp in milliseconds
+and uses `0` for no deadline (N476488–476529, N476622). Native converts the
+custom local date and time to one exact timestamp, rejects invalid or
+ambiguous local times and checks the selected timestamp again immediately
+before dispatch. A loaded card
 displays a known future deadline and disables voting when that time arrives.
 Pinning at creation, option additions and hidden vote preview remain pending.
 A fresh roster verifies membership and a creator or admin role or the

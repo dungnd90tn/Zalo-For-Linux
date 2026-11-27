@@ -50,6 +50,8 @@ mod photos;
 #[cfg(feature = "messaging")]
 mod poll_create;
 #[cfg(feature = "messaging")]
+mod poll_time;
+#[cfg(feature = "messaging")]
 mod polls;
 #[cfg(feature = "messaging")]
 mod privacy;
