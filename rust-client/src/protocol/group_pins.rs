@@ -238,6 +238,49 @@ pub(crate) fn parse_permission(
     Ok(group_roster::verify_group(payload, account, target)?.can_pin)
 }
 
+/// Poll creation checks require an explicitly group-bound board response.
+pub(crate) fn poll_board_snapshot(
+    payload: &Value,
+    target: &Target,
+) -> Result<PinSnapshot, WireError> {
+    let data = payload.get("data").ok_or(WireError::Invalid)?;
+    if !["groupId", "group_id", "grid"]
+        .iter()
+        .any(|key| data.get(key).is_some())
+    {
+        return Err(WireError::Invalid);
+    }
+    parse_snapshot(payload, target)
+}
+
+pub(crate) fn poll_is_pinned(
+    payload: &Value,
+    target: &Target,
+    poll_id: u64,
+) -> Result<bool, WireError> {
+    poll_board_snapshot(payload, target)?;
+    if !(1..=crate::domain::poll::MAX_POLL_ID).contains(&poll_id) {
+        return Err(WireError::Invalid);
+    }
+    let mut found = false;
+    for row in payload["data"]["items"]
+        .as_array()
+        .ok_or(WireError::Invalid)?
+    {
+        if row["type"].as_u64() == Some(3) {
+            bound_group(row, &target.remote_id)?;
+            let id = id_string(row.get("id").ok_or(WireError::Invalid)?)?;
+            if id.parse::<u64>().ok() == Some(poll_id) {
+                if found {
+                    return Err(WireError::Invalid);
+                }
+                found = true;
+            }
+        }
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +389,31 @@ mod tests {
             list_parameters(&direct, "device"),
             Err(WireError::Unsupported)
         );
+    }
+
+    #[test]
+    fn poll_pin_confirmation_requires_bound_exact_poll_topic() {
+        let mut response = json!({"error_code":0,"data":{
+            "groupId":"71","boardVersion":5,"pinLimit":3,
+            "items":[{"id":"92","type":3,"params":"{}"}]
+        }});
+        assert_eq!(poll_is_pinned(&response, &group(), 92), Ok(true));
+        assert_eq!(poll_is_pinned(&response, &group(), 93), Ok(false));
+        let snapshot = poll_board_snapshot(&response, &group()).unwrap();
+        assert_eq!((snapshot.total, snapshot.limit), (1, 3));
+        response["data"]["items"][0]["type"] = json!(0);
+        assert_eq!(poll_is_pinned(&response, &group(), 92), Ok(false));
+        response["data"]["items"][0]["type"] = json!(3);
+        response["data"]["items"][0]["grid"] = json!("72");
+        assert!(poll_is_pinned(&response, &group(), 92).is_err());
+        response["data"]["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("grid");
+        response["data"].as_object_mut().unwrap().remove("groupId");
+        assert!(poll_is_pinned(&response, &group(), 92).is_err());
+        response["data"]["groupId"] = json!("72");
+        assert!(poll_is_pinned(&response, &group(), 92).is_err());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub struct PollDraft {
     pub anonymous: bool,
     pub hide_vote_preview: bool,
     pub allow_add_new_option: bool,
+    pub pin_on_create: bool,
     /// Absolute Unix time in milliseconds. An absent deadline leaves the poll open.
     pub closes_at_ms: Option<i64>,
 }
@@ -66,6 +67,7 @@ impl PollDraft {
             anonymous: self.anonymous,
             hide_vote_preview: self.hide_vote_preview,
             allow_add_new_option: self.allow_add_new_option && !self.hide_vote_preview,
+            pin_on_create: self.pin_on_create,
             closes_at_ms: self.closes_at_ms,
         })
     }
@@ -75,6 +77,9 @@ impl PollDraft {
         use sha2::{Digest, Sha256};
 
         let mut hash = Sha256::new();
+        if self.pin_on_create {
+            hash.update(b"zalo-native/poll-create/pinned/v1\0");
+        }
         if self.allow_add_new_option && !self.hide_vote_preview {
             hash.update(b"zalo-native/poll-create/add-options/v1\0");
             hash.update(self.closes_at_ms.unwrap_or(0).to_be_bytes());

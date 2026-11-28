@@ -52,6 +52,10 @@ impl Proof {
     pub(super) fn allows_poll_creation(&self, request: &Request, account: &str) -> bool {
         self.applies(request, account) && self.roster.can_create_poll
     }
+
+    pub(super) fn allows_poll_pin(&self, request: &Request, account: &str) -> bool {
+        self.applies(request, account) && self.roster.can_pin
+    }
 }
 
 impl Request {

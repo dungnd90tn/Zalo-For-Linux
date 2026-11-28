@@ -2147,3 +2147,11 @@ TLS/WSS tests check the original object payload, preservation of the current vot
 Final all-feature library verification passed 943 tests with six ignored. Strict all-target, all-feature Clippy and formatting checks passed. Four synthetic X11 screenshots were inspected at 1200×780 and 640×480 in Light and Dark, including the expanded input hit area and visible save/cancel controls.
 
 The optimized live and signal-crypto build passed the offline schema 31 release smoke, including schema 30 upgrade, preservation of existing close guards and message history, restart idempotence and private profile permissions. Older clients reject the upgraded profile.
+
+### Pinning when creating a poll
+
+The TLS/WSS creation fixture verifies `pinAct` and requires a fresh group-bound board topic of type `3` matching the returned poll ID before reporting a confirmed pin. A missing item, wrong group, wrong ID or wrong type reports creation with pinning unconfirmed. Full boards and missing pin permission send no create request. Lost replies remain blocked across restart. Unpinned creation works without a board endpoint. Protocol tests preserve existing unpinned draft digests and distinguish pinned drafts.
+
+The compact UI regression verifies unchecked-by-default intent, explicit submission, terminal confirmed and unconfirmed outcomes, stale reply rejection and protection of a newer editor. All-feature library verification passed 945 tests with six ignored. Strict all-target, all-feature Clippy and formatting passed. The optimized live and signal-crypto build passed the offline schema 31 release smoke without changing the schema. Real-service acceptance remains pending.
+
+Eight synthetic X11 screenshots were inspected at 1200×780 and 640×480 in Light and Dark, covering the checked pin setting and the terminal unconfirmed message. The compact fixture waits for layout to settle before revealing the pin row, which is fully visible above the footer. This reveal is test-only. Its final UI regression, formatting and strict Clippy passed after the capture adjustment.

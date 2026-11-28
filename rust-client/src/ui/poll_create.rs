@@ -19,6 +19,7 @@ const CREATE: &str = "Tạo bình chọn";
 const MULTIPLE_CHOICES: &str = "Chọn nhiều";
 const HIDE_RESULTS: &str = "Ẩn kết quả trước khi bỏ phiếu";
 const ALLOW_OPTIONS: &str = "Cho thành viên thêm phương án";
+const PIN_ON_CREATE: &str = "Ghim bình chọn";
 const UNLIMITED: &str = "Không giới hạn";
 const CUSTOM_DEADLINE: &str = "Ngày giờ tùy chọn";
 const DEADLINE_PASSED: &str = "Thời hạn đã qua. Chọn thời hạn mới để tạo bình chọn.";
@@ -53,6 +54,8 @@ struct View {
     focus_question: bool,
     status: Status,
     custom_deadline: Option<CustomDeadline>,
+    #[cfg(test)]
+    reveal_pin_frames: u8,
 }
 
 struct CustomDeadline {
@@ -140,11 +143,20 @@ enum Status {
     Unavailable,
     Unknown,
     Accepted,
+    CreatedPinned,
+    CreatedPinUnconfirmed,
 }
 
 impl Status {
     fn can_submit(self) -> bool {
         matches!(self, Self::Editing | Self::Unavailable)
+    }
+
+    fn created(self) -> bool {
+        matches!(
+            self,
+            Self::Accepted | Self::CreatedPinned | Self::CreatedPinUnconfirmed
+        )
     }
 }
 
@@ -200,6 +212,7 @@ impl CreatePoll {
                 anonymous: false,
                 hide_vote_preview: false,
                 allow_add_new_option: false,
+                pin_on_create: false,
                 closes_at_ms: None,
             },
             status: Status::Editing,
@@ -209,6 +222,8 @@ impl CreatePoll {
             open: true,
             focus_question: true,
             custom_deadline: None,
+            #[cfg(test)]
+            reveal_pin_frames: 0,
         });
     }
 
@@ -231,11 +246,17 @@ impl CreatePoll {
             std::env::var_os("ZALO_UI_FIXTURE_POLL_HIDE_RESULTS").is_some();
         view.draft.allow_add_new_option = !view.draft.hide_vote_preview
             && std::env::var_os("ZALO_UI_FIXTURE_POLL_ALLOW_OPTIONS").is_some();
+        view.draft.pin_on_create = std::env::var_os("ZALO_UI_FIXTURE_POLL_PIN").is_some();
+        view.reveal_pin_frames = if view.draft.pin_on_create { 3 } else { 0 };
         if std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE").is_some() {
             view.draft.closes_at_ms = Some(FIXTURE_NOW_MS + 60 * 60_000);
         }
         if std::env::var_os("ZALO_UI_FIXTURE_POLL_CUSTOM").is_some() {
             view.select_custom_deadline(FIXTURE_NOW_MS);
+        }
+        if std::env::var_os("ZALO_UI_FIXTURE_POLL_PIN_UNCONFIRMED").is_some() {
+            view.draft.pin_on_create = true;
+            view.status = Status::CreatedPinUnconfirmed;
         }
     }
 
@@ -263,10 +284,12 @@ impl CreatePoll {
         };
         view.status = match outcome {
             PollCreateOutcome::Accepted { .. } => Status::Accepted,
+            PollCreateOutcome::CreatedPinned { .. } => Status::CreatedPinned,
+            PollCreateOutcome::CreatedPinUnconfirmed { .. } => Status::CreatedPinUnconfirmed,
             PollCreateOutcome::Unavailable => Status::Unavailable,
             PollCreateOutcome::Unknown => Status::Unknown,
         };
-        if view.status == Status::Accepted && !view.open {
+        if view.status.created() && !view.open {
             self.view = None;
         }
     }
@@ -294,7 +317,7 @@ impl CreatePoll {
                 {
                     ui.colored_label(crate::theme::palette(ctx).error, DEADLINE_PASSED);
                 }
-                if view.status == Status::Accepted {
+                if view.status.created() {
                     return;
                 }
                 ui.add_enabled_ui(can_edit, |ui| edit_form(ui, view, title, now));
@@ -319,13 +342,13 @@ impl CreatePoll {
                     .clicked();
                 }
                 close = ui
-                    .button(if view.status == Status::Accepted {
+                    .button(if view.status.created() {
                         "Xong"
                     } else {
                         "Đóng"
                     })
                     .clicked();
-                if view.status != Status::Accepted {
+                if !view.status.created() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(can_edit, |ui| deadline_picker(ui, view, now));
                     });
@@ -342,7 +365,7 @@ impl CreatePoll {
         }
         if response.closed || close {
             ctx.memory_mut(|memory| memory.close_popup());
-            if view.status == Status::Accepted {
+            if view.status.created() {
                 self.view = None;
             } else {
                 view.open = false;
@@ -455,6 +478,10 @@ fn notice(status: Status, available: bool) -> Option<&'static str> {
             Some("Chưa rõ kết quả. Hãy kiểm tra tin nhắn trong nhóm trước khi tạo bình chọn khác.")
         }
         Status::Accepted => Some("Zalo đã xác nhận tạo bình chọn."),
+        Status::CreatedPinned => Some("Zalo đã xác nhận tạo và ghim bình chọn."),
+        Status::CreatedPinUnconfirmed => {
+            Some("Đã tạo bình chọn, chưa xác nhận được trạng thái ghim. Kiểm tra trong nhóm.")
+        }
     }
 }
 
@@ -561,6 +588,22 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str, now: i64) {
         egui::Checkbox::new(&mut view.draft.allow_add_new_option, ALLOW_OPTIONS),
     )
     .on_disabled_hover_text("Tắt ẩn kết quả để cho thành viên thêm phương án.");
+    let pin = ui
+        .checkbox(&mut view.draft.pin_on_create, PIN_ON_CREATE)
+        .on_hover_text("Kiểm tra quyền và chỗ trống trong danh sách ghim trước khi tạo.");
+    #[cfg(test)]
+    if view.reveal_pin_frames > 0 {
+        view.reveal_pin_frames -= 1;
+        if view.reveal_pin_frames == 0 {
+            pin.scroll_to_me_animation(
+                Some(egui::Align::BOTTOM),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+        ui.ctx().request_repaint();
+    }
+    #[cfg(not(test))]
+    let _ = pin;
 }
 
 fn custom_deadline_fields(ui: &mut egui::Ui, view: &mut View, now: i64) {
@@ -752,6 +795,103 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(pos), pointer(true)]);
         frame(vec![pointer(false)])
+    }
+
+    #[test]
+    fn compact_pinned_poll_has_explicit_intent_and_terminal_partial_success() {
+        for confirmed in [false, true] {
+            let ctx = egui::Context::default();
+            visuals::install(&ctx);
+            ctx.style_mut(|style| style.animation_time = 0.0);
+            let scope = Scope {
+                account: "11".into(),
+                auth: Some(3),
+                thread: "g:22".into(),
+                generation: 5,
+                privacy_revision: 7,
+            };
+            let mut form = CreatePoll::default();
+            form.open(scope.clone(), &ctx);
+            let draft = &mut form.view.as_mut().unwrap().draft;
+            assert!(!draft.pin_on_create);
+            draft.question = "Họp khi nào?".into();
+            draft.options = vec!["Thứ Hai".into(), "Thứ Tư".into()];
+            let (worker, mut commands, _events) = LiveWorker::presentation_fixture(&scope.account);
+            {
+                let mut frame = |events| render(&ctx, &mut form, &worker, events);
+                frame(Vec::new());
+                frame(Vec::new());
+                frame(vec![
+                    egui::Event::PointerMoved(egui::pos2(320.0, 240.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -500.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                let output = frame(Vec::new());
+                let output = click(&mut frame, &output, PIN_ON_CREATE);
+                assert!(
+                    commands.try_recv().is_err(),
+                    "checking the intent never sends"
+                );
+                click(&mut frame, &output, CREATE);
+            }
+            let LiveCommand::CreatePoll {
+                request_id, draft, ..
+            } = commands.try_recv().unwrap()
+            else {
+                panic!("expected poll creation")
+            };
+            assert!(draft.pin_on_create);
+            let outcome = if confirmed {
+                PollCreateOutcome::CreatedPinned { poll_id: 19 }
+            } else {
+                PollCreateOutcome::CreatedPinUnconfirmed { poll_id: 19 }
+            };
+            let response = |generation, request_id| LiveEvent::PollCreated {
+                account_id: scope.account.clone(),
+                request_id,
+                generation,
+                thread: scope.thread.clone(),
+                privacy_revision: scope.privacy_revision,
+                outcome,
+            };
+            form.observe(Some(&scope), &response(scope.generation + 1, request_id));
+            form.observe(Some(&scope), &response(scope.generation, request_id + 1));
+            assert!(form.view.as_ref().unwrap().status == Status::Submitting(request_id));
+            form.observe(Some(&scope), &response(scope.generation, request_id));
+            let expected = if confirmed {
+                Status::CreatedPinned
+            } else {
+                Status::CreatedPinUnconfirmed
+            };
+            assert!(form.view.as_ref().unwrap().status == expected);
+            assert!(form.view.as_ref().unwrap().draft.pin_on_create);
+            let output = render(&ctx, &mut form, &worker, Vec::new());
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| matches!(
+                        &shape.shape, egui::Shape::Text(text) if text.galley.job.text == CREATE
+                    ))
+                    .count(),
+                1,
+                "a created poll only renders the title, never a recreate button"
+            );
+            assert!(commands.try_recv().is_err());
+            click(
+                &mut |events| render(&ctx, &mut form, &worker, events),
+                &output,
+                "Xong",
+            );
+            assert!(form.view.is_none());
+            form.open(scope.clone(), &ctx);
+            form.observe(Some(&scope), &response(scope.generation, request_id));
+            assert!(form.view.as_ref().unwrap().status == Status::Editing);
+            assert!(!form.view.as_ref().unwrap().draft.pin_on_create);
+        }
     }
 
     #[test]

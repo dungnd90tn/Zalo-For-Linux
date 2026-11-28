@@ -24,6 +24,12 @@ pub(super) enum CreateReply {
     Lost,
     WrongGroup,
     Locked,
+    PinDenied,
+    BoardFull,
+    PinMissing,
+    PinWrongGroup,
+    PinWrongId,
+    PinWrongType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,11 +138,48 @@ pub(super) fn respond(
             };
             json!({"gridInfoMap":{"22":{"groupId":"22","type":1,"creatorId":"33",
                 "totalMember":2,"memVerList":["33_1","11_1"],"adminIds":admins,
-                "setting":{"lockCreatePoll":locked}}}})
+                "setting":{"lockCreatePoll":locked,"setTopicOnly":u8::from(matches!(reply, Reply::GroupPollCreate(CreateReply::PinDenied, ..)))}}}})
+        }
+        "/api/board/pin/list" => {
+            let Reply::GroupPollCreate(mode, _, _, _, true) = reply else {
+                panic!("unexpected board preflight for plain poll creation");
+            };
+            assert!(headers.starts_with("GET "));
+            assert_eq!(
+                parameters(query.as_bytes()),
+                json!({"groupId":"22","boardVersion":0,"imei":"native-fixture"})
+            );
+            let sends = state.http_sends.load(Ordering::SeqCst);
+            let sent = sends > state.pin_fixture_board.load(Ordering::SeqCst);
+            if sent {
+                state.pin_fixture_board.store(sends, Ordering::SeqCst);
+            }
+            let (group, items) = if mode == CreateReply::BoardFull {
+                ("22", vec![json!({"id":8,"type":0})])
+            } else if sent && mode != CreateReply::PinMissing {
+                (
+                    if mode == CreateReply::PinWrongGroup {
+                        "23"
+                    } else {
+                        "22"
+                    },
+                    vec![
+                        json!({"id":if mode == CreateReply::PinWrongId {93} else {92},"type":if mode == CreateReply::PinWrongType {2} else {3},"params":{"global_msg_id":"910","client_msg_id":"990","senderUid":"33","msg_type":1}}),
+                    ],
+                )
+            } else {
+                ("22", Vec::new())
+            };
+            json!({"groupId":group,"boardVersion":1,"pinLimit":if mode == CreateReply::BoardFull {1} else {3},"items":items})
         }
         "/api/poll/create" => {
-            let Reply::GroupPollCreate(mode, closes_at_ms, hide_vote_preview, allow_add_new_option) =
-                reply
+            let Reply::GroupPollCreate(
+                mode,
+                closes_at_ms,
+                hide_vote_preview,
+                allow_add_new_option,
+                pin_on_create,
+            ) = reply
             else {
                 panic!("unexpected poll creation");
             };
@@ -149,17 +192,23 @@ pub(super) fn respond(
                 parameters(body),
                 json!({"group_id":"22","question":"Chọn ngày nào?",
                     "options":["Thứ bảy","Chủ nhật"],"expired_time":closes_at_ms.unwrap_or(0),
-                    "pinAct":false,
+                    "pinAct":pin_on_create,
                     "allow_multi_choices":true,"allow_add_new_option":allow_add_new_option && !hide_vote_preview,
                     "is_hide_vote_preview":hide_vote_preview,"is_anonymous":true,"poll_type":0,
                     "src":1,"imei":"native-fixture"})
             );
             state.http_sends.fetch_add(1, Ordering::SeqCst);
             match mode {
-                CreateReply::Accepted => json!({"poll_id":92,"group_id":"22"}),
+                CreateReply::Accepted
+                | CreateReply::PinMissing
+                | CreateReply::PinWrongGroup
+                | CreateReply::PinWrongId
+                | CreateReply::PinWrongType => json!({"poll_id":92,"group_id":"22"}),
                 CreateReply::WrongGroup => json!({"poll_id":92,"group_id":"23"}),
                 CreateReply::Lost => return true,
-                CreateReply::Locked => panic!("the client sent a locked poll"),
+                CreateReply::Locked | CreateReply::PinDenied | CreateReply::BoardFull => {
+                    panic!("the client sent a locked poll")
+                }
             }
         }
         "/api/poll/end" => {
@@ -316,13 +365,24 @@ pub(super) fn respond(
 }
 
 fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
+    session_with_board(fixture, false)
+}
+
+fn session_with_board(fixture: &Fixture, enable_board: bool) -> Arc<VerifiedSession> {
     let origin = json!(["https://wpa.zaloapp.com"]);
-    let config = ServerConfig::parse(&json!({
+    let mut config_data = json!({
         "zpw_service_map_v3":{
-            "group":origin,"chat":origin,"conversation":origin,"group_poll":origin
-        },"zpw_ws":["wss://wpa.zaloapp.com"]
-    }))
-    .unwrap();
+            "group":origin,"chat":origin,"conversation":origin,"group_poll":origin,"group_board":origin
+        },"zpw_ws":["wss://wpa.zaloapp.com"],"settings":{"features":{"group_topics":{"enable":1}}}
+    });
+    if !enable_board {
+        config_data["zpw_service_map_v3"]
+            .as_object_mut()
+            .unwrap()
+            .remove("group_board");
+        config_data.as_object_mut().unwrap().remove("settings");
+    }
+    let config = ServerConfig::parse(&config_data).unwrap();
     Arc::new(synthetic_session(fixture.profile.clone(), config))
 }
 
@@ -561,10 +621,19 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
     use crate::{app::live::PollCreateOutcome, domain::poll::PollDraft};
 
     let scheduled = Some(now_ms() + 60 * 60 * 1_000);
-    for (mode, closes_at_ms, hide_vote_preview, allow_add_new_option, expected, sends) in [
+    for (
+        mode,
+        closes_at_ms,
+        hide_vote_preview,
+        allow_add_new_option,
+        pin_on_create,
+        expected,
+        sends,
+    ) in [
         (
             CreateReply::Accepted,
             None,
+            false,
             false,
             false,
             PollCreateOutcome::Accepted { poll_id: 92 },
@@ -575,12 +644,14 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             None,
             true,
             false,
+            false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
         ),
         (
             CreateReply::Accepted,
             scheduled,
+            false,
             false,
             false,
             PollCreateOutcome::Accepted { poll_id: 92 },
@@ -591,12 +662,14 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             None,
             false,
             false,
+            false,
             PollCreateOutcome::Unknown,
             1,
         ),
         (
             CreateReply::Lost,
             scheduled,
+            false,
             false,
             false,
             PollCreateOutcome::Unknown,
@@ -606,6 +679,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             CreateReply::Lost,
             scheduled,
             true,
+            false,
             false,
             PollCreateOutcome::Unknown,
             1,
@@ -613,6 +687,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
         (
             CreateReply::WrongGroup,
             None,
+            false,
             false,
             false,
             PollCreateOutcome::Unknown,
@@ -623,6 +698,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             None,
             false,
             false,
+            false,
             PollCreateOutcome::Unavailable,
             0,
         ),
@@ -631,6 +707,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             None,
             false,
             true,
+            false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
         ),
@@ -639,6 +716,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             scheduled,
             false,
             true,
+            false,
             PollCreateOutcome::Unknown,
             1,
         ),
@@ -647,8 +725,81 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             scheduled,
             true,
             true,
+            false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
+        ),
+        (
+            CreateReply::Accepted,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::CreatedPinned { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::Lost,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::Unknown,
+            1,
+        ),
+        (
+            CreateReply::PinMissing,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::CreatedPinUnconfirmed { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::PinWrongGroup,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::CreatedPinUnconfirmed { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::PinWrongId,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::CreatedPinUnconfirmed { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::PinWrongType,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::CreatedPinUnconfirmed { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::PinDenied,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::Unavailable,
+            0,
+        ),
+        (
+            CreateReply::BoardFull,
+            None,
+            false,
+            false,
+            true,
+            PollCreateOutcome::Unavailable,
+            0,
         ),
     ] {
         let fixture = Fixture::new(Reply::GroupPollCreate(
@@ -656,8 +807,9 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             closes_at_ms,
             hide_vote_preview,
             allow_add_new_option,
+            pin_on_create,
         ));
-        let session = session(&fixture);
+        let session = session_with_board(&fixture, pin_on_create);
         for restart in 0..2 {
             let (commands, requests) = mpsc::channel(16);
             let (events, mut incoming) = mpsc::channel(64);
@@ -750,6 +902,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
                             anonymous: true,
                             hide_vote_preview,
                             allow_add_new_option,
+                            pin_on_create,
                             closes_at_ms: deadline,
                         };
                         commands
@@ -799,7 +952,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
         assert_eq!(
             fixture.state.http_sends.load(Ordering::SeqCst),
             sends,
-            "mode {mode:?}, deadline {closes_at_ms:?}, hidden preview {hide_vote_preview}"
+            "mode {mode:?}, deadline {closes_at_ms:?}, hidden preview {hide_vote_preview}, pin {pin_on_create}"
         );
     }
 }

@@ -227,6 +227,8 @@ pub enum PollVoteOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PollCreateOutcome {
     Accepted { poll_id: u64 },
+    CreatedPinned { poll_id: u64 },
+    CreatedPinUnconfirmed { poll_id: u64 },
     Unavailable,
     Unknown,
 }

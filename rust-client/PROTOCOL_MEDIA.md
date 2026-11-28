@@ -109,7 +109,17 @@ allowance. The encrypted GET to `/api/poll/option/add` carries `poll_id`,
 `voted_option_ids` with the current selection (N75460–75480, N75696, N401133–401139).
 Schema 31 journals the exact draft before dispatch. Success requires a new
 matching option in a fresh scoped detail and preservation of previous choices.
-An uncertain request stays blocked across restart. Pinning at creation remains pending.
+An uncertain request stays blocked across restart.
+
+Optional pinning follows the V3 topic path, which sends `pinAct` within creation
+without a second pin write (N436915, N437144–437149). Native independently checks
+roster pin permission and a fresh group-bound board list with free capacity.
+After creation, only a fresh board topic of type `3` with the returned poll ID
+confirms pinning (N50422). Missing or invalid confirmation reports creation
+success with pinning unconfirmed and never recreates the poll. Pin drafts have
+a distinct digest prefix. Unpinned digests and schema 31 remain unchanged.
+The board response must explicitly identify the group and pass the existing
+100-item bound. Real-service acceptance remains pending.
 A fresh roster verifies membership and a creator or admin role or the
 explicit numeric `lockCreatePoll: 0` setting (N152739–152755). A separate
 eligibility check confirms an ordinary visible group.

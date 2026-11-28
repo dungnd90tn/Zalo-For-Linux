@@ -202,3 +202,5 @@ Các khoảng trống nghiệp vụ nằm tại `FEATURE_PARITY.md`; không suy 
 Tạo bình chọn có mục **Cho thành viên thêm phương án** sau danh sách lựa chọn. Mục này tự bỏ chọn và bị khóa khi bật ẩn kết quả. Ở cửa sổ compact, người dùng cuộn phần nội dung để tới mục này, trong khi footer vẫn hiển thị.
 
 Thẻ bình chọn đủ điều kiện có mục **Thêm phương án**, ô nhập và hai nút **Lưu phương án/Hủy**. Việc thêm giữ nguyên phiếu đã chọn. Chỉ nút lưu gửi yêu cầu. Nội dung nhập được giữ khi lỗi, và kết quả chưa rõ cho phép cập nhật nhưng khóa gửi thêm.
+
+Tạo bình chọn có mục **Ghim bình chọn**, mặc định tắt. Khi đã tạo, giao diện phân biệt ghim đã xác nhận và chưa xác nhận được ghim. Cả hai đều kết thúc lượt tạo và chỉ hiện **Xong**, giữ nguyên bản nháp hội thoại. Thiếu quyền ghim hoặc bảng ghim đầy chặn yêu cầu trước khi tạo.

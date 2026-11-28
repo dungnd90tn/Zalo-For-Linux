@@ -135,7 +135,7 @@ pub(crate) fn create_parameters(
         "allow_add_new_option": draft.allow_add_new_option,
         "is_anonymous": draft.anonymous,
         "is_hide_vote_preview": draft.hide_vote_preview,
-        "pinAct": false,
+        "pinAct": draft.pin_on_create,
         "poll_type": 0,
         "src": 1,
         "imei": imei,
@@ -427,6 +427,7 @@ mod tests {
             anonymous: false,
             hide_vote_preview: false,
             allow_add_new_option: false,
+            pin_on_create: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();
@@ -437,6 +438,17 @@ mod tests {
         assert_eq!(request["options"], json!(["Một", "Hai"]));
         assert_eq!(request["expired_time"], 0);
         assert_eq!(request["is_hide_vote_preview"], false);
+        assert_eq!(request["pinAct"], false);
+        let original_digest = draft.digest();
+        draft.pin_on_create = true;
+        assert!(draft.validated().unwrap().pin_on_create);
+        assert_ne!(draft.digest(), original_digest);
+        assert_eq!(
+            create_parameters(&target, &draft, "device").unwrap()["pinAct"],
+            true
+        );
+        draft.pin_on_create = false;
+        assert_eq!(draft.digest(), original_digest);
         draft.hide_vote_preview = true;
         let hidden = create_parameters(&target, &draft, "device").unwrap();
         assert_eq!(hidden["is_hide_vote_preview"], true);
@@ -477,6 +489,7 @@ mod tests {
             anonymous: false,
             hide_vote_preview: false,
             allow_add_new_option: false,
+            pin_on_create: false,
             closes_at_ms: None,
         };
         for deadline in [None, Some(1_900_000_000_000)] {
@@ -510,6 +523,7 @@ mod tests {
             anonymous: false,
             hide_vote_preview: false,
             allow_add_new_option: false,
+            pin_on_create: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();

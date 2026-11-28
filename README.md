@@ -45,6 +45,8 @@ Trong bình chọn công khai kết quả còn mở và cho phép bổ sung lự
 
 Người tạo bình chọn, trưởng nhóm hoặc quản trị viên đủ quyền có thể chọn **Đóng bình chọn** và xác nhận để kết thúc trước hạn. Nếu chưa rõ kết quả, dùng **Cập nhật bình chọn** để đọc lại trạng thái từ Zalo.
 
+Khi tạo, có thể chọn **Ghim bình chọn**. Ứng dụng kiểm tra quyền ghim và chỗ trống trước khi gửi, rồi đọc lại bảng ghim để xác nhận. Nếu đã tạo nhưng chưa xác nhận được ghim, ứng dụng báo riêng trạng thái này và không tạo lại bình chọn.
+
 Trong bản đang phát triển, dùng biểu tượng **Tạo bình chọn** trên thanh soạn tin của nhóm để nhập câu hỏi và từ 2 đến 30 phương án. Có thể bật **Cho thành viên thêm phương án** khi tạo bình chọn công khai kết quả. Bật ẩn kết quả sẽ tắt quyền thêm phương án. Ba tùy chọn **Chọn nhiều**, **Ẩn danh** và **Ẩn kết quả trước khi bỏ phiếu** hoạt động độc lập. Tùy chọn ẩn kết quả chỉ cho xem số phiếu sau khi Zalo xác nhận người xem đã bỏ phiếu. Mục **Thời hạn** có bốn mốc nhanh, chế độ không giới hạn và **Ngày giờ tùy chọn**. Nhập ngày theo `DD/MM/YYYY` và giờ theo `HH:MM` trên thiết bị. Nếu ứng dụng báo chưa rõ kết quả, hãy kiểm tra tin nhắn trong nhóm. Ứng dụng chặn gửi lại cùng bản nháp và cài đặt qua cả lần mở lại.
 
 ## Ảnh chụp giao diện
@@ -194,7 +196,7 @@ Sau mỗi lần biên dịch bản mới, chạy lại trình cài đặt để 
 | Nội dung | Gửi ảnh gốc ngoài phạm vi JPEG hiện tại, gửi nhiều tệp, tin thoại mã hóa, tiếp tục lượt tải dở và các mẫu thẻ OA còn lại |
 | Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp ảnh/tệp, thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
 | Quản lý nhóm | Tạo nhóm, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
-| Bình chọn và tìm kiếm | Ghim khi tạo bình chọn, xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
+| Bình chọn và tìm kiếm | Xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
 | Tích hợp Linux | Khay hệ thống, thông báo sau khi thoát hẳn, chụp màn hình và kiểm tra trên nhiều môi trường desktop |
 | Đăng nhập và mã hóa | Đăng nhập số điện thoại và nhắn tin Signal/E2EE trong bản sử dụng thực tế |
 | Phân phối | Kho `apt`/`dnf` và cập nhật tự động (đã có gói `.deb`/`.rpm` cài thủ công), nhập bản sao lưu/lịch sử |

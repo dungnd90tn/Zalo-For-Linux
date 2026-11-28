@@ -1,6 +1,9 @@
 //! Explicit poll mutations under current ordinary-group membership and privacy.
 use super::*;
-use crate::{domain::poll::PollDraft, protocol::group_poll as poll};
+use crate::{
+    domain::poll::PollDraft,
+    protocol::{group_pins as pins, group_poll as poll},
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::{task::JoinHandle, time::Instant};
 
@@ -59,6 +62,17 @@ impl Task {
             return Ok(PollCreateOutcome::Unavailable);
         }
 
+        if draft.pin_on_create {
+            if !membership.allows_poll_pin(group, account) || !self.permits() {
+                return Ok(PollCreateOutcome::Unavailable);
+            }
+            let response = self.read_board(&target).await?;
+            let board = pins::poll_board_snapshot(&response, &target)?;
+            if board.total >= board.limit {
+                return Ok(PollCreateOutcome::Unavailable);
+            }
+        }
+
         if !draft.deadline_is_future(now_ms()) {
             return Ok(PollCreateOutcome::Unavailable);
         }
@@ -96,6 +110,7 @@ impl Task {
         if !self.ordinary_group().await
             || !self.permits()
             || !membership.allows_poll_creation(group, account)
+            || (draft.pin_on_create && !membership.allows_poll_pin(group, account))
             || !draft.deadline_is_future(now_ms())
         {
             self.release(digest).await?;
@@ -116,7 +131,43 @@ impl Task {
             return Ok(PollCreateOutcome::Unknown);
         };
         let _ = self.release(digest).await;
+        if draft.pin_on_create {
+            let pinned = if self.permits() && membership.allows_poll_pin(group, account) {
+                self.read_board(&target).await.ok().is_some_and(|payload| {
+                    pins::poll_is_pinned(&payload, &target, poll_id) == Ok(true)
+                }) && self.permits()
+            } else {
+                false
+            };
+            return Ok(if pinned {
+                PollCreateOutcome::CreatedPinned { poll_id }
+            } else {
+                PollCreateOutcome::CreatedPinUnconfirmed { poll_id }
+            });
+        }
         Ok(PollCreateOutcome::Accepted { poll_id })
+    }
+
+    async fn read_board(&self, target: &Target) -> Result<Value> {
+        if !self.permits() {
+            return Err(WireError::Unsupported.into());
+        }
+        let mut url = root_for(&self.session, "group_board")?;
+        wire::validate_origin(&url, "https")?;
+        url.set_path(pins::LIST_PATH);
+        let parameters = pins::list_parameters(target, self.session.imei())?;
+        let parameters = self
+            .session
+            .encrypt_payload(&serde_json::to_vec(&parameters)?)?;
+        url.query_pairs_mut()
+            .append_pair("zpw_ver", wire::API_VERSION)
+            .append_pair("zpw_type", self.session.client_type().api_type())
+            .append_pair("params", &parameters);
+        tokio::time::timeout(
+            DEADLINE,
+            authenticated_request(&self.client, &self.session, url, None),
+        )
+        .await?
     }
 
     async fn ordinary_group(&self) -> bool {
