@@ -60,7 +60,7 @@ enum Reply {
     GroupHistory,
     GroupPoll,
     GroupPollVote(group_poll_tests::VoteReply),
-    GroupPollCreate(group_poll_tests::CreateReply, Option<i64>, bool),
+    GroupPollCreate(group_poll_tests::CreateReply, Option<i64>, bool, bool),
     GroupPollClose(group_poll_tests::CloseReply),
     Reactions,
     ReactionReplay,

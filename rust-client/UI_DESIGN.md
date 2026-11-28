@@ -198,3 +198,5 @@ Khi sửa UI:
 Ảnh tổng hợp tại `/tmp/zalo-rust-gui-check/`; tái tạo theo `VALIDATION.md`.
 
 Các khoảng trống nghiệp vụ nằm tại `FEATURE_PARITY.md`; không suy diễn mức hoàn tất từ icon/theme.
+
+Tạo bình chọn có mục **Cho thành viên thêm phương án** sau danh sách lựa chọn. Mục này tự bỏ chọn và bị khóa khi bật ẩn kết quả. Ở cửa sổ compact, người dùng cuộn phần nội dung để tới mục này, trong khi footer vẫn hiển thị.

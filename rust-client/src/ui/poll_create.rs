@@ -18,6 +18,7 @@ use std::time::Duration;
 const CREATE: &str = "Tạo bình chọn";
 const MULTIPLE_CHOICES: &str = "Chọn nhiều";
 const HIDE_RESULTS: &str = "Ẩn kết quả trước khi bỏ phiếu";
+const ALLOW_OPTIONS: &str = "Cho thành viên thêm phương án";
 const UNLIMITED: &str = "Không giới hạn";
 const CUSTOM_DEADLINE: &str = "Ngày giờ tùy chọn";
 const DEADLINE_PASSED: &str = "Thời hạn đã qua. Chọn thời hạn mới để tạo bình chọn.";
@@ -198,6 +199,7 @@ impl CreatePoll {
                 allow_multi_choices: false,
                 anonymous: false,
                 hide_vote_preview: false,
+                allow_add_new_option: false,
                 closes_at_ms: None,
             },
             status: Status::Editing,
@@ -227,6 +229,8 @@ impl CreatePoll {
         view.draft.allow_multi_choices = true;
         view.draft.hide_vote_preview =
             std::env::var_os("ZALO_UI_FIXTURE_POLL_HIDE_RESULTS").is_some();
+        view.draft.allow_add_new_option = !view.draft.hide_vote_preview
+            && std::env::var_os("ZALO_UI_FIXTURE_POLL_ALLOW_OPTIONS").is_some();
         if std::env::var_os("ZALO_UI_FIXTURE_POLL_DEADLINE").is_some() {
             view.draft.closes_at_ms = Some(FIXTURE_NOW_MS + 60 * 60_000);
         }
@@ -484,6 +488,9 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str, now: i64) {
             .on_hover_text("Bình chọn ẩn danh");
         ui.checkbox(&mut view.draft.hide_vote_preview, HIDE_RESULTS);
     });
+    if view.draft.hide_vote_preview {
+        view.draft.allow_add_new_option = false;
+    }
     if view.custom_deadline.is_some() {
         custom_deadline_fields(ui, view, now);
     }
@@ -549,6 +556,11 @@ fn edit_form(ui: &mut egui::Ui, view: &mut View, title: &str, now: i64) {
         view.focus_option = true;
         ui.ctx().request_repaint();
     }
+    ui.add_enabled(
+        !view.draft.hide_vote_preview,
+        egui::Checkbox::new(&mut view.draft.allow_add_new_option, ALLOW_OPTIONS),
+    )
+    .on_disabled_hover_text("Tắt ẩn kết quả để cho thành viên thêm phương án.");
 }
 
 fn custom_deadline_fields(ui: &mut egui::Ui, view: &mut View, now: i64) {
@@ -740,6 +752,64 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(pos), pointer(true)]);
         frame(vec![pointer(false)])
+    }
+
+    #[test]
+    fn hiding_results_clears_member_added_options_before_submission() {
+        let ctx = egui::Context::default();
+        visuals::install(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
+        let scope = Scope {
+            account: "11".into(),
+            auth: Some(3),
+            thread: "g:22".into(),
+            generation: 5,
+            privacy_revision: 7,
+        };
+        let mut form = CreatePoll::default();
+        form.open(scope.clone(), &ctx);
+        let draft = &mut form.view.as_mut().unwrap().draft;
+        draft.question = "Họp khi nào?".into();
+        draft.options = vec!["Thứ Hai".into(), "Thứ Tư".into()];
+        let (worker, mut commands, _events) = LiveWorker::presentation_fixture(&scope.account);
+        let scroll = |delta| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(320.0, 240.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        {
+            let mut frame = |events| render(&ctx, &mut form, &worker, events);
+            frame(Vec::new());
+            frame(Vec::new());
+            frame(scroll(-500.0));
+            let output = frame(Vec::new());
+            click(&mut frame, &output, ALLOW_OPTIONS);
+        }
+        assert!(form.view.as_ref().unwrap().draft.allow_add_new_option);
+        {
+            let mut frame = |events| render(&ctx, &mut form, &worker, events);
+            frame(scroll(500.0));
+            let output = frame(Vec::new());
+            click(&mut frame, &output, HIDE_RESULTS);
+        }
+        assert!(!form.view.as_ref().unwrap().draft.allow_add_new_option);
+        {
+            let mut frame = |events| render(&ctx, &mut form, &worker, events);
+            frame(scroll(-500.0));
+            let output = frame(Vec::new());
+            let output = click(&mut frame, &output, ALLOW_OPTIONS);
+            click(&mut frame, &output, CREATE);
+        }
+        let LiveCommand::CreatePoll { draft, .. } = commands.try_recv().unwrap() else {
+            panic!("expected poll creation");
+        };
+        assert!(draft.hide_vote_preview);
+        assert!(!draft.allow_add_new_option);
     }
 
     #[test]

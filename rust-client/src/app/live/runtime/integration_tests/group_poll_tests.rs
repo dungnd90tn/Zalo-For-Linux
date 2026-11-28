@@ -128,7 +128,9 @@ pub(super) fn respond(
                 "setting":{"lockCreatePoll":locked}}}})
         }
         "/api/poll/create" => {
-            let Reply::GroupPollCreate(mode, closes_at_ms, hide_vote_preview) = reply else {
+            let Reply::GroupPollCreate(mode, closes_at_ms, hide_vote_preview, allow_add_new_option) =
+                reply
+            else {
                 panic!("unexpected poll creation");
             };
             assert!(headers.starts_with("POST "));
@@ -141,7 +143,7 @@ pub(super) fn respond(
                 json!({"group_id":"22","question":"Chọn ngày nào?",
                     "options":["Thứ bảy","Chủ nhật"],"expired_time":closes_at_ms.unwrap_or(0),
                     "pinAct":false,
-                    "allow_multi_choices":true,"allow_add_new_option":false,
+                    "allow_multi_choices":true,"allow_add_new_option":allow_add_new_option && !hide_vote_preview,
                     "is_hide_vote_preview":hide_vote_preview,"is_anonymous":true,"poll_type":0,
                     "src":1,"imei":"native-fixture"})
             );
@@ -394,10 +396,11 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
     use crate::{app::live::PollCreateOutcome, domain::poll::PollDraft};
 
     let scheduled = Some(now_ms() + 60 * 60 * 1_000);
-    for (mode, closes_at_ms, hide_vote_preview, expected, sends) in [
+    for (mode, closes_at_ms, hide_vote_preview, allow_add_new_option, expected, sends) in [
         (
             CreateReply::Accepted,
             None,
+            false,
             false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
@@ -406,12 +409,14 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             CreateReply::Accepted,
             None,
             true,
+            false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
         ),
         (
             CreateReply::Accepted,
             scheduled,
+            false,
             false,
             PollCreateOutcome::Accepted { poll_id: 92 },
             2,
@@ -420,12 +425,14 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             CreateReply::Lost,
             None,
             false,
+            false,
             PollCreateOutcome::Unknown,
             1,
         ),
         (
             CreateReply::Lost,
             scheduled,
+            false,
             false,
             PollCreateOutcome::Unknown,
             1,
@@ -434,12 +441,14 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             CreateReply::Lost,
             scheduled,
             true,
+            false,
             PollCreateOutcome::Unknown,
             1,
         ),
         (
             CreateReply::WrongGroup,
             None,
+            false,
             false,
             PollCreateOutcome::Unknown,
             1,
@@ -448,14 +457,40 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
             CreateReply::Locked,
             None,
             false,
+            false,
             PollCreateOutcome::Unavailable,
             0,
+        ),
+        (
+            CreateReply::Accepted,
+            None,
+            false,
+            true,
+            PollCreateOutcome::Accepted { poll_id: 92 },
+            2,
+        ),
+        (
+            CreateReply::Lost,
+            scheduled,
+            false,
+            true,
+            PollCreateOutcome::Unknown,
+            1,
+        ),
+        (
+            CreateReply::Accepted,
+            scheduled,
+            true,
+            true,
+            PollCreateOutcome::Accepted { poll_id: 92 },
+            2,
         ),
     ] {
         let fixture = Fixture::new(Reply::GroupPollCreate(
             mode,
             closes_at_ms,
             hide_vote_preview,
+            allow_add_new_option,
         ));
         let session = session(&fixture);
         for restart in 0..2 {
@@ -549,6 +584,7 @@ async fn actual_group_poll_creation_is_correlated_and_uncertain_drafts_are_never
                             allow_multi_choices: true,
                             anonymous: true,
                             hide_vote_preview,
+                            allow_add_new_option,
                             closes_at_ms: deadline,
                         };
                         commands

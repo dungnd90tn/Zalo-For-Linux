@@ -56,7 +56,7 @@ pub(crate) fn create_parameters(
         "options": draft.options,
         "expired_time": draft.closes_at_ms.unwrap_or(0),
         "allow_multi_choices": draft.allow_multi_choices,
-        "allow_add_new_option": false,
+        "allow_add_new_option": draft.allow_add_new_option,
         "is_anonymous": draft.anonymous,
         "is_hide_vote_preview": draft.hide_vote_preview,
         "pinAct": false,
@@ -307,6 +307,7 @@ mod tests {
             allow_multi_choices: true,
             anonymous: false,
             hide_vote_preview: false,
+            allow_add_new_option: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();
@@ -348,6 +349,40 @@ mod tests {
     }
 
     #[test]
+    fn adding_options_has_its_own_guard_and_is_disabled_for_hidden_results() {
+        let target = Target::from_thread("g:22").unwrap();
+        let mut draft = PollDraft {
+            question: "Chọn ngày".into(),
+            options: vec!["Thứ hai".into(), "Thứ ba".into()],
+            allow_multi_choices: false,
+            anonymous: false,
+            hide_vote_preview: false,
+            allow_add_new_option: false,
+            closes_at_ms: None,
+        };
+        for deadline in [None, Some(1_900_000_000_000)] {
+            draft.closes_at_ms = deadline;
+            draft.allow_add_new_option = false;
+            let original = draft.digest();
+            draft.allow_add_new_option = true;
+            assert_ne!(draft.digest(), original);
+            assert_eq!(
+                create_parameters(&target, &draft, "device").unwrap()["allow_add_new_option"],
+                true
+            );
+            draft.hide_vote_preview = true;
+            let normalized = draft.validated().unwrap();
+            assert!(!normalized.allow_add_new_option);
+            assert_eq!(draft.digest(), normalized.digest());
+            assert_eq!(
+                create_parameters(&target, &draft, "device").unwrap()["allow_add_new_option"],
+                false
+            );
+            draft.hide_vote_preview = false;
+        }
+    }
+
+    #[test]
     fn poll_creation_deadline_preserves_legacy_guard_and_sends_exact_milliseconds() {
         let mut draft = PollDraft {
             question: "Chọn".into(),
@@ -355,6 +390,7 @@ mod tests {
             allow_multi_choices: true,
             anonymous: false,
             hide_vote_preview: false,
+            allow_add_new_option: false,
             closes_at_ms: None,
         };
         let target = Target::from_thread("g:22").unwrap();

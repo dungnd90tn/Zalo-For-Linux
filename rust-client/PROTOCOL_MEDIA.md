@@ -102,8 +102,9 @@ displays a known future deadline and disables voting when that time arrives.
 The creation request sends `is_hide_vote_preview` separately from anonymity.
 Native renders counts for a hidden-result poll only after the detail response
 confirms participation. The desktop disables member-added options when results
-are hidden (N476398–476450, N476608–476616). Pinning at creation and member-added
-options remain pending.
+are hidden (N476398–476450, N476608–476616). Native creation sends `allow_add_new_option` when selected and results are
+public. This flag has its own durable draft digest namespace. Adding options
+to an existing poll from the native client and pinning at creation remain pending.
 A fresh roster verifies membership and a creator or admin role or the
 explicit numeric `lockCreatePoll: 0` setting (N152739–152755). A separate
 eligibility check confirms an ordinary visible group.

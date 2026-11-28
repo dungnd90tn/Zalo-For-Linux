@@ -2135,3 +2135,7 @@ passed the same checks on Fedora 42 and AlmaLinux 9. Both packages contain
 the same executable. Ubuntu 20.04 also upgraded the previous published
 2.0.5-2 DEB from schema 18 while preserving its synthetic history. Both
 installer SHA-256 hashes verified. Real-service verification remains pending.
+
+### Allowing members to add poll options at creation
+
+The compact interaction test enables additions, then hides results and checks that additions are cleared and disabled before submission. Protocol tests verify canonical settings and preserved legacy draft hashes. TLS fixtures cover successful creation and an interrupted request across restart. Light and Dark screenshots were inspected at 1200×780 and 640×480, including scrolling to the new setting. Adding options to an existing poll from the native UI remains pending.
