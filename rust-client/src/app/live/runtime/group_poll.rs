@@ -25,6 +25,10 @@ struct Request {
 #[derive(Clone)]
 enum Action {
     Read,
+    Add {
+        poll_id: u64,
+        text: String,
+    },
     Close {
         poll_id: u64,
     },
@@ -37,6 +41,7 @@ enum Action {
 
 enum Response {
     Detail(PollDetails),
+    Add(PollOptionOutcome, Option<PollDetails>),
     Close(PollCloseOutcome, Option<PollDetails>),
     Vote(PollVoteOutcome, Option<PollDetails>),
 }
@@ -72,6 +77,25 @@ impl Request {
         poll_id: Option<u64>,
         result: Result<Response, &'static str>,
     ) -> Result<()> {
+        if matches!(self.action, Action::Add { .. }) {
+            let (outcome, detail) = match result {
+                Ok(Response::Add(outcome, detail)) => (outcome, detail),
+                _ => (PollOptionOutcome::Unavailable, None),
+            };
+            return events
+                .emit(LiveEvent::PollOptionAdded {
+                    account_id: events.account.clone(),
+                    request_id: self.id,
+                    generation: self.generation,
+                    thread: self.group.thread.clone(),
+                    message_id: self.message_id,
+                    privacy_revision: self.group.privacy_revision,
+                    poll_id,
+                    outcome,
+                    detail,
+                })
+                .await;
+        }
         if matches!(self.action, Action::Close { .. }) {
             let (outcome, detail) = match result {
                 Ok(Response::Close(outcome, detail)) => (outcome, detail),
@@ -113,7 +137,7 @@ impl Request {
         let (poll_id, detail, notice) = match result {
             Ok(Response::Detail(detail)) => (poll_id, Some(detail), None),
             Err(notice) => (None, None, Some(notice)),
-            Ok(Response::Close(..) | Response::Vote(..)) => {
+            Ok(Response::Add(..) | Response::Close(..) | Response::Vote(..)) => {
                 unreachable!("read-only request returned a mutation result")
             }
         };
@@ -198,6 +222,7 @@ struct Snapshot {
     expiry: Option<i64>,
     selection: Option<([u8; 32], bool)>,
     close_evidence: Option<poll::CloseEvidence>,
+    add_allowed: bool,
 }
 
 impl Snapshot {
@@ -220,6 +245,141 @@ struct Task {
 }
 
 impl Task {
+    async fn settle_add(
+        &self,
+        request: &Request,
+        digest: [u8; 32],
+        confirmed: bool,
+    ) -> Result<bool> {
+        let account = self.session.account_id().to_owned();
+        let request = request.clone();
+        let policy = self.policy.clone();
+        let id = self.poll_id;
+        self.database
+            .call_with(StorageOperation::PersistAck, move |store| {
+                if confirmed
+                    && (!request.group.permits(&policy)
+                        || store.poll_detail_target(
+                            &account,
+                            &request.group.thread,
+                            &request.message_id,
+                        )? != Some(id))
+                {
+                    return Ok(false);
+                }
+                store.release_poll_option(&account, &request.group.thread, id, digest)?;
+                Ok(true)
+            })
+            .await
+    }
+
+    async fn run_add(
+        &self,
+        request: &Request,
+        membership: &group_roster::Proof,
+        read_url: Url,
+        snapshot: Snapshot,
+        text: &str,
+    ) -> Result<Response> {
+        if snapshot.detail.option_add_pending {
+            return Ok(Response::Add(
+                PollOptionOutcome::Unknown,
+                Some(snapshot.detail),
+            ));
+        }
+        if !snapshot.detail.can_add_option
+            || !poll::valid_new_option(text)
+            || snapshot
+                .detail
+                .options
+                .iter()
+                .any(|row| row.text.trim() == text.trim())
+        {
+            return Ok(Response::Add(
+                PollOptionOutcome::Unavailable,
+                Some(snapshot.detail),
+            ));
+        }
+        let selected: Vec<_> = snapshot
+            .detail
+            .options
+            .iter()
+            .filter(|row| row.voted)
+            .map(|row| row.option_id)
+            .collect();
+        if snapshot.detail.joined != Some(!selected.is_empty())
+            || (!snapshot.detail.allow_multi_choices && selected.len() > 1)
+        {
+            return Ok(Response::Add(
+                PollOptionOutcome::Unavailable,
+                Some(snapshot.detail),
+            ));
+        }
+        let url = self.url_for(
+            poll::ADD_OPTION_PATH,
+            poll::add_option_parameters(self.poll_id, text, &selected)?,
+        )?;
+        let digest = poll::option_add_digest(&snapshot.detail, text);
+        let account = self.session.account_id().to_owned();
+        let thread = request.group.thread.clone();
+        let message = request.message_id.clone();
+        let id = self.poll_id;
+        if !self.scope_is_current(request).await? {
+            return Ok(Response::Add(PollOptionOutcome::Unavailable, None));
+        }
+        let reserved = self
+            .database
+            .call_with(StorageOperation::PrepareOutgoing, move |store| {
+                store.reserve_poll_option(&account, &thread, &message, id, digest)
+            })
+            .await?;
+        if !reserved {
+            return Ok(Response::Add(PollOptionOutcome::Unknown, None));
+        }
+        if !matches!(self.scope_is_current(request).await, Ok(true))
+            || !membership.applies(&request.group, self.session.account_id())
+            || !poll::current(snapshot.expiry, now_ms())
+        {
+            self.settle_add(request, digest, false).await?;
+            return Ok(Response::Add(PollOptionOutcome::Unavailable, None));
+        }
+        let _ = tokio::time::timeout(
+            DEADLINE,
+            authenticated_request(&self.vote_client, &self.session, url, None),
+        )
+        .await;
+        let latest = tokio::time::timeout(DEADLINE, self.read(read_url))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let Some(mut latest) = latest else {
+            return Ok(Response::Add(PollOptionOutcome::Unknown, None));
+        };
+        if latest.close_evidence.is_some()
+            && latest.add_allowed
+            && poll::confirms_option_add(&snapshot.detail, &latest.detail, text)
+            && matches!(self.settle_add(request, digest, true).await, Ok(true))
+        {
+            if self
+                .apply_state(request, membership, &mut latest)
+                .await
+                .is_err()
+            {
+                return Ok(Response::Add(PollOptionOutcome::Unknown, None));
+            }
+            return Ok(Response::Add(
+                PollOptionOutcome::Accepted,
+                Some(latest.detail),
+            ));
+        }
+        latest.detail.option_add_pending = true;
+        latest.detail.can_add_option = false;
+        Ok(Response::Add(
+            PollOptionOutcome::Unknown,
+            Some(latest.detail),
+        ))
+    }
+
     fn url_for(&self, path: &str, params: Value) -> Result<Url> {
         let mut url = self.url.clone();
         wire::validate_origin(&url, "https")?;
@@ -238,6 +398,7 @@ impl Task {
         let response = authenticated_request(&self.client, &self.session, url, None).await?;
         let detail = poll::detail(&response, &self.target, self.poll_id, now_ms())?;
         Ok(Snapshot {
+            add_allowed: poll::option_add_allowed(&response, &self.target, self.poll_id),
             selection: poll::confirmed_vote_selection(&response, &detail),
             close_evidence: poll::close_evidence(&response, &self.target, self.poll_id),
             detail,
@@ -297,8 +458,27 @@ impl Task {
         if close_pending && snapshot.server_closed() && self.release_close(request, true).await? {
             close_pending = false;
         }
+        let account_owned = self.session.account_id().to_owned();
+        let thread = request.group.thread.clone();
+        let id = self.poll_id;
+        let pending = self
+            .database
+            .call_with(StorageOperation::LoadHistory, move |store| {
+                store.poll_option_pending(&account_owned, &thread, id)
+            })
+            .await?;
         let account = self.session.account_id();
         let detail = &mut snapshot.detail;
+        detail.option_add_pending = pending;
+        detail.can_add_option = !pending
+            && !close_pending
+            && !detail.closed
+            && !detail.vote_pending
+            && membership.applies(&request.group, account)
+            && request.group.permits(&self.policy)
+            && snapshot.add_allowed
+            && poll::current(snapshot.expiry, now_ms())
+            && detail.options.len() < crate::domain::poll::MAX_POLL_OPTIONS;
         detail.close_pending = close_pending;
         detail.can_close = !close_pending
             && !detail.closed
@@ -311,6 +491,7 @@ impl Task {
         detail.vote_pending = change.is_some() || state == Some(PollVoteState::Pending);
         detail.can_vote &= !detail.vote_pending && state.is_none();
         detail.can_edit_vote &= !detail.vote_pending;
+        detail.can_add_option &= !detail.vote_pending;
         Ok(())
     }
 
@@ -474,6 +655,11 @@ impl Task {
         .await??;
         self.apply_state(request, &membership, &mut snapshot)
             .await?;
+        if let Action::Add { text, .. } = &request.action {
+            return self
+                .run_add(request, &membership, read_url, snapshot, text)
+                .await;
+        }
         if matches!(request.action, Action::Close { .. }) {
             return self
                 .run_close(request, &membership, read_url, snapshot)
@@ -710,6 +896,22 @@ impl Polls {
                     previous,
                 },
             ),
+            LiveCommand::AddPollOption {
+                request_id,
+                generation,
+                thread,
+                message_id,
+                privacy_revision,
+                poll_id,
+                text,
+            } => (
+                request_id,
+                generation,
+                thread,
+                message_id,
+                privacy_revision,
+                Action::Add { poll_id, text },
+            ),
             LiveCommand::ClosePoll {
                 request_id,
                 generation,
@@ -762,7 +964,7 @@ impl Polls {
         };
         if matches!(
             request.action,
-            Action::Close { poll_id: expected } | Action::Vote { poll_id: expected, .. }
+            Action::Add {poll_id:expected,..} | Action::Close { poll_id: expected } | Action::Vote { poll_id: expected, .. }
                 if expected != poll_id
         ) {
             request.finish(events, None, Err(UNAVAILABLE)).await?;

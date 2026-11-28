@@ -200,3 +200,5 @@ Khi sửa UI:
 Các khoảng trống nghiệp vụ nằm tại `FEATURE_PARITY.md`; không suy diễn mức hoàn tất từ icon/theme.
 
 Tạo bình chọn có mục **Cho thành viên thêm phương án** sau danh sách lựa chọn. Mục này tự bỏ chọn và bị khóa khi bật ẩn kết quả. Ở cửa sổ compact, người dùng cuộn phần nội dung để tới mục này, trong khi footer vẫn hiển thị.
+
+Thẻ bình chọn đủ điều kiện có mục **Thêm phương án**, ô nhập và hai nút **Lưu phương án/Hủy**. Việc thêm giữ nguyên phiếu đã chọn. Chỉ nút lưu gửi yêu cầu. Nội dung nhập được giữ khi lỗi, và kết quả chưa rõ cho phép cập nhật nhưng khóa gửi thêm.

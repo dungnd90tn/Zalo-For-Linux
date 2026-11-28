@@ -2290,6 +2290,7 @@ async fn handle_command(
         | LiveCommand::LoadRemoteHistory { .. }
         | LiveCommand::LoadPollDetail { .. }
         | LiveCommand::VotePoll { .. }
+        | LiveCommand::AddPollOption { .. }
         | LiveCommand::ClosePoll { .. }
         | LiveCommand::CreatePoll { .. }
         | LiveCommand::Forward { .. }

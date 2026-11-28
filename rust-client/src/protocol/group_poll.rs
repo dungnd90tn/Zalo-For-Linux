@@ -11,6 +11,82 @@ pub(crate) const SERVICE: &str = "group_poll";
 pub(crate) const PATH: &str = "/api/poll/detail";
 pub(crate) const VOTE_PATH: &str = "/api/poll/vote";
 pub(crate) const CREATE_PATH: &str = "/api/poll/create";
+pub(crate) const ADD_OPTION_PATH: &str = "/api/poll/option/add";
+
+pub(crate) fn valid_new_option(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.trim().encode_utf16().count() <= crate::domain::poll::MAX_POLL_DRAFT_OPTION_UTF16
+        && !text.chars().any(char::is_control)
+}
+
+pub(crate) fn add_option_parameters(
+    poll_id: u64,
+    text: &str,
+    selected: &[u64],
+) -> Result<Value, WireError> {
+    if !(1..=MAX_POLL_ID).contains(&poll_id) || !valid_new_option(text) {
+        return Err(WireError::Invalid);
+    }
+    let mut ids = HashSet::new();
+    if selected.len() > MAX_POLL_OPTIONS
+        || selected
+            .iter()
+            .any(|id| !(1..=MAX_POLL_ID).contains(id) || !ids.insert(id))
+    {
+        return Err(WireError::Invalid);
+    }
+    Ok(
+        json!({"poll_id":poll_id,"new_options":json!([{"content":text.trim(),"voted":false}]).to_string(),"voted_option_ids":selected}),
+    )
+}
+
+pub(crate) fn option_add_allowed(payload: &Value, target: &Target, poll_id: u64) -> bool {
+    close_evidence(payload, target, poll_id).is_some()
+        && payload["data"]["allow_add_new_option"] == true
+        && payload["data"]["is_hide_vote_preview"] == false
+        && payload["data"]["joined"].is_boolean()
+        && payload["data"]["options"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["voted"].is_boolean()))
+}
+
+pub(crate) fn option_add_digest(detail: &PollDetails, text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"zalo-native/poll-add-option/v1\0");
+    for (id, label, voted) in detail
+        .options
+        .iter()
+        .map(|row| (row.option_id, row.text.as_str(), row.voted))
+        .chain(std::iter::once((0, text.trim(), false)))
+    {
+        hash.update(id.to_be_bytes());
+        hash.update((label.len() as u64).to_be_bytes());
+        hash.update(label.as_bytes());
+        hash.update([u8::from(voted)]);
+    }
+    hash.finalize().into()
+}
+
+pub(crate) fn confirms_option_add(
+    previous: &PollDetails,
+    latest: &PollDetails,
+    text: &str,
+) -> bool {
+    latest
+        .options
+        .iter()
+        .filter(|row| row.text == text.trim() && !row.voted)
+        .count()
+        == 1
+        && previous.joined == latest.joined
+        && latest.options.len() > previous.options.len()
+        && previous.options.iter().all(|old| {
+            latest.options.iter().any(|row| {
+                row.option_id == old.option_id && row.text == old.text && row.voted == old.voted
+            })
+        })
+}
 pub(crate) const CLOSE_PATH: &str = "/api/poll/end";
 
 pub(crate) struct CloseEvidence {
@@ -284,6 +360,8 @@ pub(crate) fn detail(
         results_withheld: hidden == Some(true) && joined != Some(true),
         allow_multi_choices: multi_choice == Some(true),
         can_edit_vote,
+        can_add_option: false,
+        option_add_pending: false,
         can_close: false,
         close_pending: false,
         joined,
@@ -298,6 +376,47 @@ pub(crate) fn detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_option_preserves_votes_and_uses_original_object_shape() {
+        assert_eq!(
+            add_option_parameters(71, " Thứ hai ", &[1]).unwrap(),
+            json!({"poll_id":71,"new_options":"[{\"content\":\"Thứ hai\",\"voted\":false}]","voted_option_ids":[1]})
+        );
+        assert!(add_option_parameters(71, "", &[]).is_err());
+        assert!(add_option_parameters(71, &"😀".repeat(61), &[]).is_err());
+        assert!(add_option_parameters(71, "Thứ hai", &[1, 1]).is_err());
+        let group = Target::from_thread("g:22").unwrap();
+        let mut response = payload();
+        response["data"]["group_id"] = json!("22");
+        response["data"]["is_hide_vote_preview"] = json!(false);
+        response["data"]["allow_add_new_option"] = json!(true);
+        response["data"]["joined"] = json!(false);
+        response["data"]["options"][0]["voted"] = json!(false);
+        response["data"]["options"][1]["voted"] = json!(false);
+        assert!(option_add_allowed(&response, &group, 91));
+        let previous = detail(&response, &group, 91, 100).unwrap();
+        let mut latest = previous.clone();
+        latest.options.push(PollOption {
+            option_id: 99,
+            text: "Thứ Bảy".into(),
+            votes: Some(0),
+            voted: false,
+        });
+        assert!(confirms_option_add(&previous, &latest, " Thứ Bảy "));
+        let mut duplicate = latest.clone();
+        duplicate.options.push(PollOption {
+            option_id: 100,
+            text: "Thứ Bảy".into(),
+            votes: Some(0),
+            voted: false,
+        });
+        assert!(!confirms_option_add(&previous, &duplicate, "Thứ Bảy"));
+        latest.options[0].voted = true;
+        assert!(!confirms_option_add(&previous, &latest, "Thứ Bảy"));
+        response["data"]["is_hide_vote_preview"] = json!(true);
+        assert!(!option_add_allowed(&response, &group, 91));
+    }
 
     #[test]
     fn poll_creation_draft_uses_source_input_limits_and_exact_reply_scope() {

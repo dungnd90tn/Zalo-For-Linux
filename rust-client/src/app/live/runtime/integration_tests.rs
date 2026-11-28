@@ -62,6 +62,7 @@ enum Reply {
     GroupPollVote(group_poll_tests::VoteReply),
     GroupPollCreate(group_poll_tests::CreateReply, Option<i64>, bool, bool),
     GroupPollClose(group_poll_tests::CloseReply),
+    GroupPollAppend(group_poll_tests::AppendReply),
     Reactions,
     ReactionReplay,
     GroupActions(bool),
@@ -861,6 +862,7 @@ fn serve(
                 | Reply::GroupPollVote(_)
                 | Reply::GroupPollCreate(..)
                 | Reply::GroupPollClose(_)
+                | Reply::GroupPollAppend(_)
         ) {
             ws.send(tungstenite::Message::Binary(
                 wire::encode_frame(521, 0, &group_poll_tests::poll_notice()).unwrap(),
@@ -1515,6 +1517,7 @@ fn serve(
         | Reply::GroupPollVote(_)
         | Reply::GroupPollCreate(..)
         | Reply::GroupPollClose(_)
+        | Reply::GroupPollAppend(_)
             if group_poll_tests::respond(
                 &mut stream,
                 &state,

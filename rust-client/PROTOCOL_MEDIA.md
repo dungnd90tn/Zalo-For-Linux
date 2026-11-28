@@ -103,8 +103,13 @@ The creation request sends `is_hide_vote_preview` separately from anonymity.
 Native renders counts for a hidden-result poll only after the detail response
 confirms participation. The desktop disables member-added options when results
 are hidden (N476398–476450, N476608–476616). Native creation sends `allow_add_new_option` when selected and results are
-public. This flag has its own durable draft digest namespace. Adding options
-to an existing poll from the native client and pinning at creation remain pending.
+public. This flag has its own durable draft digest namespace. Native can add one option to an existing open public poll with an explicit
+allowance. The encrypted GET to `/api/poll/option/add` carries `poll_id`,
+`new_options` as a JSON string containing `{content, voted: false}`, and
+`voted_option_ids` with the current selection (N75460–75480, N75696, N401133–401139).
+Schema 31 journals the exact draft before dispatch. Success requires a new
+matching option in a fresh scoped detail and preservation of previous choices.
+An uncertain request stays blocked across restart. Pinning at creation remains pending.
 A fresh roster verifies membership and a creator or admin role or the
 explicit numeric `lockCreatePoll: 0` setting (N152739–152755). A separate
 eligibility check confirms an ordinary visible group.

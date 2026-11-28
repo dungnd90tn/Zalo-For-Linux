@@ -37,6 +37,7 @@ pub mod photos;
 pub(crate) use poll_votes::PollChangeSettlement;
 mod poll_closure;
 mod poll_creation;
+mod poll_options;
 mod poll_votes;
 mod privacy;
 mod reactions;
@@ -49,7 +50,7 @@ mod voices;
 pub(crate) use sticker_send::Reservation as StickerReservation;
 
 pub const MAX_REFRESH_MESSAGES: usize = 50;
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// One received message with optional outbox hint and complete rich sidecars.
 /// The immutable metadata commits with its message and receive cursor.
@@ -505,6 +506,7 @@ impl MessageStore {
         group_pins::initialize(&conn)?;
         poll_closure::initialize(&conn)?;
         poll_creation::initialize(&conn)?;
+        poll_options::initialize(&conn)?;
         poll_votes::initialize(&conn)?;
         sticker_send::initialize(&conn)?;
         reactions::initialize(&conn)?;

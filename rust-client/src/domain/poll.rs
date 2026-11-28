@@ -108,6 +108,8 @@ pub struct PollDetails {
     pub allow_multi_choices: bool,
     pub can_vote: bool,
     pub can_edit_vote: bool,
+    pub can_add_option: bool,
+    pub option_add_pending: bool,
     pub can_close: bool,
     pub close_pending: bool,
     pub joined: Option<bool>,

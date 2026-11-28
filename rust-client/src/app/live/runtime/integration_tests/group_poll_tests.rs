@@ -1,6 +1,13 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppendReply {
+    Accepted,
+    Lost,
+    Forbidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VoteReply {
     Accepted,
     Lost,
@@ -188,6 +195,34 @@ pub(super) fn respond(
                 parameters(query.as_bytes()),
                 json!({"poll_id":71,"imei":"native-fixture"})
             );
+            if let Reply::GroupPollAppend(mode) = reply {
+                let mut options = vec![
+                    json!({"option_id":1,"content":"Thứ bảy","votes":2,"voted":true}),
+                    json!({"option_id":2,"content":"Chủ nhật","votes":0,"voted":false}),
+                ];
+                if mode == AppendReply::Accepted && state.http_sends.load(Ordering::SeqCst) > 0 {
+                    options
+                        .push(json!({"option_id":3,"content":"Thứ hai","votes":0,"voted":false}));
+                }
+                let inner = json!({"error_code":0,"data":{
+                    "poll_id":71,"group_id":"22","question":"Nhóm chọn ngày nào?",
+                    "closed":false,"creator":"33","is_anonymous":false,
+                    "is_hide_vote_preview":false,"joined":true,"allow_multi_choices":false,
+                    "allow_add_new_option":mode != AppendReply::Forbidden,"expired_time":0,"options":options
+                }});
+                let response = serde_json::to_vec(&json!({"error_code":0,
+                    "data":cipher.encrypt(&serde_json::to_vec(&inner).unwrap()).unwrap()}))
+                .unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                )
+                .unwrap();
+                stream.write_all(&response).unwrap();
+                stream.flush().unwrap();
+                return true;
+            }
             let (wrong_id, (first, second)) = match (vote, reply) {
                 (_, Reply::GroupPollClose(_)) => (false, (false, false)),
                 (None, _) => {
@@ -214,6 +249,26 @@ pub(super) fn respond(
                 "joined":first || second,"allow_multi_choices":multi,"expired_time":0,
                 "options":[{"option_id":1,"content":"Thứ bảy","votes":2,"voted":first},
                            {"option_id":2,"content":"Chủ nhật","votes":0,"voted":second}]})
+        }
+        "/api/poll/option/add" => {
+            let Reply::GroupPollAppend(mode) = reply else {
+                panic!("unexpected option addition")
+            };
+            assert_ne!(mode, AppendReply::Forbidden);
+            assert!(headers.starts_with("GET "));
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains("cookie: zpw_sek=synthetic"));
+            assert_eq!(
+                parameters(query.as_bytes()),
+                json!({"poll_id":71,
+                "new_options":"[{\"content\":\"Thứ hai\",\"voted\":false}]", "voted_option_ids":[1]})
+            );
+            assert_eq!(state.http_sends.fetch_add(1, Ordering::SeqCst), 0);
+            if mode == AppendReply::Lost {
+                return true;
+            }
+            json!({})
         }
         "/api/poll/vote" if vote.is_some() => {
             assert!(headers.starts_with("GET "));
@@ -269,6 +324,116 @@ fn session(fixture: &Fixture) -> Arc<VerifiedSession> {
     }))
     .unwrap();
     Arc::new(synthetic_session(fixture.profile.clone(), config))
+}
+
+#[tokio::test]
+async fn actual_poll_option_addition_preserves_vote_and_blocks_unknown_after_restart() {
+    use crate::app::live::PollOptionOutcome;
+    for mode in [
+        AppendReply::Accepted,
+        AppendReply::Lost,
+        AppendReply::Forbidden,
+    ] {
+        let fixture = Fixture::new(Reply::GroupPollAppend(mode));
+        let session = session(&fixture);
+        for restart in 0..if mode == AppendReply::Lost { 2 } else { 1 } {
+            let (commands, requests) = mpsc::channel(16);
+            let (events, mut incoming) = mpsc::channel(64);
+            let (stop, cancel) = watch::channel(false);
+            let actor = tokio::spawn(run_with_transports(
+                fixture.profile.clone(),
+                session.clone(),
+                requests,
+                events,
+                Arc::new(|| {}),
+                cancel,
+                fixture.transports(),
+            ));
+            tokio::time::timeout(Duration::from_secs(25), async {
+                let (mut online, mut seeded, mut revision) = (false, restart != 0, None);
+                while !online || !seeded || revision.is_none() {
+                    match incoming.recv().await.unwrap() {
+                        LiveEvent::Connection {
+                            state: LiveConnection::Online,
+                            ..
+                        } => online = true,
+                        LiveEvent::PrivacyChanged {
+                            status: LivePrivacyStatus::Ready,
+                            revision: r,
+                            ..
+                        } if r > 1 => revision = Some(r),
+                        LiveEvent::Received { message, .. } if message.id == "910" => seeded = true,
+                        LiveEvent::Fault { error, .. } => panic!("{error}"),
+                        _ => {}
+                    }
+                }
+                let revision = revision.unwrap();
+                commands
+                    .send(LiveCommand::Load {
+                        generation: 1,
+                        thread: "g:22".into(),
+                        before: None,
+                    })
+                    .await
+                    .unwrap();
+                while !matches!(
+                    incoming.recv().await.unwrap(),
+                    LiveEvent::Page { generation: 1, .. }
+                ) {}
+                for (id, rev) in [(1, revision - 1), (2, revision)] {
+                    commands
+                        .send(LiveCommand::AddPollOption {
+                            request_id: id,
+                            generation: 1,
+                            thread: "g:22".into(),
+                            message_id: "910".into(),
+                            privacy_revision: rev,
+                            poll_id: 71,
+                            text: " Thứ hai ".into(),
+                        })
+                        .await
+                        .unwrap();
+                    loop {
+                        match incoming.recv().await.unwrap() {
+                            LiveEvent::PollOptionAdded {
+                                request_id,
+                                outcome,
+                                detail,
+                                ..
+                            } if request_id == id => {
+                                let expected = if id == 1 || mode == AppendReply::Forbidden {
+                                    PollOptionOutcome::Unavailable
+                                } else if mode == AppendReply::Accepted {
+                                    PollOptionOutcome::Accepted
+                                } else {
+                                    PollOptionOutcome::Unknown
+                                };
+                                assert_eq!(outcome, expected, "{mode:?} restart {restart}");
+                                if outcome == PollOptionOutcome::Accepted {
+                                    let d = detail.unwrap();
+                                    assert_eq!(d.options.len(), 3);
+                                    assert!(d.options[0].voted);
+                                    assert!(!d.options[2].voted);
+                                    assert!(!d.option_add_pending);
+                                }
+                                break;
+                            }
+                            LiveEvent::Fault { error, .. } => panic!("{error}"),
+                            _ => {}
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            stop.send(true).unwrap();
+            actor.await.unwrap();
+        }
+        assert_eq!(
+            fixture.state.http_sends.load(Ordering::SeqCst),
+            usize::from(mode != AppendReply::Forbidden)
+        );
+    }
 }
 
 #[tokio::test]

@@ -2,7 +2,8 @@
 use super::{group_members::Scope, visuals, NativeApp};
 use crate::{
     app::live::{
-        LiveCommand, LiveConnection, LiveEvent, LiveWorker, PollCloseOutcome, PollVoteOutcome,
+        LiveCommand, LiveConnection, LiveEvent, LiveWorker, PollCloseOutcome, PollOptionOutcome,
+        PollVoteOutcome,
     },
     domain::{
         poll::{valid_choices, PollDetails},
@@ -48,6 +49,7 @@ struct View {
     state: ViewState,
     vote: VoteState,
     close: CloseState,
+    addition: OptionAddition,
     refresh_pending: bool,
 }
 
@@ -56,6 +58,20 @@ enum ViewState {
     Refreshing(PollDetails),
     Failed(&'static str),
     Loaded(PollDetails),
+}
+
+#[derive(Default)]
+struct OptionAddition {
+    text: String,
+    editing: bool,
+    sending: bool,
+    outcome: Option<PollOptionOutcome>,
+}
+
+impl OptionAddition {
+    fn blocks_actions(&self) -> bool {
+        self.editing || self.sending
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +231,7 @@ impl View {
         matches!(self.state, ViewState::Loading | ViewState::Refreshing(_))
             || self.vote.busy()
             || matches!(self.close, CloseState::Sending)
+            || self.addition.sending
     }
 }
 
@@ -262,6 +279,7 @@ impl Polls {
         detail.can_vote = false;
         detail.can_edit_vote = false;
         detail.can_close = false;
+        detail.can_add_option = false;
         if matches!(view.close, CloseState::Confirming) {
             view.close = CloseState::Ready;
         }
@@ -305,6 +323,7 @@ impl Polls {
             && self.view.as_ref().is_some_and(|view| {
                 view.refresh_pending
                     && matches!(view.state, ViewState::Loaded(_))
+                    && !view.addition.blocks_actions()
                     && !matches!(view.close, CloseState::Confirming | CloseState::Sending)
                     && !matches!(
                         view.vote,
@@ -484,6 +503,48 @@ impl Polls {
                     view.state = ViewState::Loaded(detail);
                 }
             }
+            LiveEvent::PollOptionAdded {
+                account_id,
+                thread,
+                message_id,
+                poll_id,
+                request_id,
+                generation,
+                privacy_revision,
+                outcome,
+                detail,
+            } => {
+                self.sync(scope, messages);
+                let Some(view) = self.view.as_mut().filter(|view| {
+                    scope == Some(&view.scope)
+                        && view.scope.account == account_id
+                        && view.scope.thread == thread
+                        && view.scope.generation == generation
+                        && view.scope.privacy_revision == privacy_revision
+                        && view.message_id == message_id
+                        && view.request_id == request_id
+                        && poll_id.is_none_or(|id| id == view.poll_id)
+                        && view.addition.sending
+                }) else {
+                    return;
+                };
+                let detail = detail.filter(|_| poll_id == Some(view.poll_id));
+                let outcome = if outcome == PollOptionOutcome::Accepted && detail.is_none() {
+                    PollOptionOutcome::Unknown
+                } else {
+                    outcome
+                };
+                view.addition.sending = false;
+                view.addition.outcome = Some(outcome);
+                if outcome == PollOptionOutcome::Accepted && detail.is_some() {
+                    view.addition.text.clear();
+                    view.addition.editing = false;
+                }
+                if let Some(detail) = detail {
+                    view.vote.refreshed(&detail);
+                    view.state = ViewState::Loaded(detail);
+                }
+            }
             _ => {}
         }
     }
@@ -499,9 +560,18 @@ impl Polls {
             state: ViewState::Loaded(detail),
             vote: VoteState::Ready,
             close: CloseState::Ready,
+            addition: OptionAddition::default(),
             refresh_pending: false,
         });
         self.serial = 1;
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_option_editor(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.addition.editing = true;
+            view.addition.text = "Chiều thứ Bảy".into();
+        }
     }
 
     #[cfg(test)]
@@ -573,7 +643,9 @@ impl Access<'_> {
             ViewState::Refreshing(detail) => (detail, false),
             _ => return,
         };
-        let can_choose = !view.close.blocks_voting() && view.vote.can_choose(detail);
+        let can_choose = !view.close.blocks_voting()
+            && !view.addition.blocks_actions()
+            && view.vote.can_choose(detail);
         options(ui, detail, can_choose, enabled, &mut view.vote);
     }
 
@@ -588,6 +660,7 @@ impl Access<'_> {
             .filter(|view| view.matches(self.scope, message));
         let mut vote = false;
         let mut close = false;
+        let mut add = false;
         if let Some(view) = current {
             match view.state {
                 ViewState::Loading => {
@@ -600,14 +673,31 @@ impl Access<'_> {
                 ViewState::Failed(notice) => metadata(ui, notice),
                 ViewState::Loaded(ref detail) | ViewState::Refreshing(ref detail) => {
                     let enabled = self.worker.is_some() && !view.busy();
-                    if !view.close.blocks_voting() {
+                    if !view.close.blocks_voting() && !view.addition.blocks_actions() {
                         vote = vote_controls(ui, detail, &mut view.vote, enabled);
                     }
-                    close = close_controls(ui, detail, &mut view.close, enabled);
+                    if !view.addition.blocks_actions() {
+                        close = close_controls(ui, detail, &mut view.close, enabled);
+                    }
+                    if !view.close.blocks_voting() && !view.vote.busy() {
+                        add = ui
+                            .push_id(
+                                (
+                                    &view.scope.account,
+                                    &view.scope.thread,
+                                    view.scope.generation,
+                                    view.poll_id,
+                                ),
+                                |ui| addition_controls(ui, detail, &mut view.addition, enabled),
+                            )
+                            .inner;
+                    }
                 }
             }
         }
-        if vote {
+        if add {
+            self.submit_option(ui, message, poll_id);
+        } else if vote {
             self.submit_vote(ui, message, poll_id);
         } else if close {
             self.submit_close(ui, message, poll_id);
@@ -641,9 +731,16 @@ impl Access<'_> {
                 .view
                 .take()
                 .filter(|view| view.matches(self.scope, message));
-            let (previous, vote, close) = view.map_or_else(
-                || (ViewState::Loading, VoteState::Ready, CloseState::Ready),
-                |view| (view.state, view.vote, view.close),
+            let (previous, vote, close, addition) = view.map_or_else(
+                || {
+                    (
+                        ViewState::Loading,
+                        VoteState::Ready,
+                        CloseState::Ready,
+                        OptionAddition::default(),
+                    )
+                },
+                |view| (view.state, view.vote, view.close, view.addition),
             );
             let state = match (worker.submit(command).is_ok(), previous) {
                 (true, ViewState::Loaded(detail)) => ViewState::Refreshing(detail),
@@ -660,6 +757,7 @@ impl Access<'_> {
                 request_id,
                 vote,
                 close,
+                addition,
                 refresh_pending: false,
             });
             ui.ctx().request_repaint();
@@ -737,6 +835,43 @@ impl Access<'_> {
         ui.ctx().request_repaint();
     }
 
+    fn submit_option(&mut self, ui: &egui::Ui, message: &Message, poll_id: u64) {
+        let Some(worker) = self.worker else { return };
+        let Some(view) = self
+            .polls
+            .view
+            .as_mut()
+            .filter(|view| view.matches(self.scope, message) && !view.busy())
+        else {
+            return;
+        };
+        let ViewState::Loaded(detail) = &view.state else {
+            return;
+        };
+        if !can_add(detail) || !valid_option_text(detail, &view.addition.text) {
+            return;
+        }
+        self.polls.serial = self.polls.serial.wrapping_add(1);
+        let command = LiveCommand::AddPollOption {
+            request_id: self.polls.serial,
+            generation: self.scope.generation,
+            thread: self.scope.thread.clone(),
+            message_id: message.id.clone(),
+            privacy_revision: self.scope.privacy_revision,
+            poll_id,
+            text: view.addition.text.trim().to_owned(),
+        };
+        if worker.submit(command).is_ok() {
+            view.request_id = self.polls.serial;
+            view.addition.sending = true;
+            view.addition.editing = false;
+            view.addition.outcome = None;
+        } else {
+            view.addition.outcome = Some(PollOptionOutcome::Unavailable);
+        }
+        ui.ctx().request_repaint();
+    }
+
     fn submit_close(&mut self, ui: &egui::Ui, message: &Message, poll_id: u64) {
         let Some(worker) = self.worker else { return };
         let Some(view) = self.polls.view.as_mut().filter(|view| {
@@ -771,6 +906,92 @@ impl Access<'_> {
         };
         ui.ctx().request_repaint();
     }
+}
+
+fn can_add(detail: &PollDetails) -> bool {
+    detail.can_add_option
+        && !detail.option_add_pending
+        && !detail.closed
+        && detail
+            .closes_at_ms
+            .is_none_or(|deadline| deadline > now_ms())
+}
+
+fn valid_option_text(detail: &PollDetails, text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text.encode_utf16().count() <= crate::domain::poll::MAX_POLL_DRAFT_OPTION_UTF16
+        && !text.chars().any(char::is_control)
+        && !detail
+            .options
+            .iter()
+            .any(|option| option.text.trim() == text)
+}
+
+fn addition_controls(
+    ui: &mut egui::Ui,
+    detail: &PollDetails,
+    addition: &mut OptionAddition,
+    enabled: bool,
+) -> bool {
+    if addition.sending {
+        metadata(ui, "Đang thêm phương án…");
+        return false;
+    }
+    if detail.option_add_pending || addition.outcome == Some(PollOptionOutcome::Unknown) {
+        metadata(
+            ui,
+            "Chưa rõ phương án đã được thêm. Hãy cập nhật bình chọn.",
+        );
+        return false;
+    }
+    if addition.outcome == Some(PollOptionOutcome::Accepted) {
+        metadata(ui, "Zalo đã xác nhận thêm phương án.");
+    }
+    if addition.outcome == Some(PollOptionOutcome::Unavailable) {
+        metadata(ui, "Chưa thể thêm phương án. Nội dung được giữ lại.");
+    }
+    if !can_add(detail) {
+        return false;
+    }
+    if addition.editing {
+        ui.add(
+            egui::TextEdit::singleline(&mut addition.text)
+                .hint_text("Nhập phương án mới")
+                .margin(egui::Margin::symmetric(10.0, 10.0))
+                .desired_width((ui.available_width() - 20.0).max(0.0))
+                .char_limit(crate::domain::poll::MAX_POLL_DRAFT_OPTION_UTF16),
+        );
+        let mut submit = false;
+        ui.horizontal_wrapped(|ui| {
+            submit = visuals::chip(
+                ui,
+                "Lưu phương án",
+                true,
+                enabled && valid_option_text(detail, &addition.text),
+                "Nhập phương án khác với các lựa chọn hiện có.",
+            )
+            .clicked();
+            if visuals::chip(ui, "Hủy", false, true, "Hủy thêm phương án").clicked() {
+                addition.editing = false;
+            }
+        });
+        return submit;
+    }
+    if visuals::chip(
+        ui,
+        "Thêm phương án",
+        false,
+        enabled,
+        "Thêm một phương án và giữ phiếu hiện tại",
+    )
+    .clicked()
+    {
+        addition.editing = true;
+        addition.outcome = None;
+        ui.ctx().request_repaint();
+    }
+    false
 }
 
 fn can_close(detail: &PollDetails) -> bool {
@@ -1087,6 +1308,8 @@ mod tests {
             can_edit_vote: false,
             can_close: false,
             close_pending: false,
+            can_add_option: false,
+            option_add_pending: false,
             joined: None,
             vote_pending: false,
         }
@@ -1412,6 +1635,87 @@ mod tests {
     #[test]
     fn vote_requires_choice_then_confirmation_and_ignores_wrong_completion() {
         verify_vote(false);
+    }
+
+    #[test]
+    fn adding_an_option_requires_explicit_save_and_rejects_stale_reply() {
+        let ctx = egui::Context::default();
+        visuals::install(&ctx);
+        let scope = scope();
+        let message = message();
+        let messages = std::slice::from_ref(&message);
+        let mut detail = details();
+        detail.closed = false;
+        detail.can_add_option = true;
+        let mut polls = Polls::default();
+        polls.fixture(scope.clone(), &message, detail);
+        let (worker, mut receiver, _) = LiveWorker::presentation_fixture("11");
+        {
+            let mut frame = |events| {
+                vote_frame(
+                    &ctx,
+                    &message,
+                    Access {
+                        scope: &scope,
+                        polls: &mut polls,
+                        worker: Some(&worker),
+                    },
+                    events,
+                )
+            };
+            frame(Vec::new());
+            let output = frame(Vec::new());
+            click_vote(&mut frame, &output, "Thêm phương án");
+            let output = frame(Vec::new());
+            click_vote(&mut frame, &output, "Nhập phương án mới");
+            let output = frame(vec![egui::Event::Text("Chiều thứ Bảy".into())]);
+            assert!(receiver.try_recv().is_err());
+            click_vote(&mut frame, &output, "Lưu phương án");
+        }
+        let LiveCommand::AddPollOption {
+            request_id,
+            poll_id,
+            text,
+            ..
+        } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected option command")
+        };
+        assert_eq!((poll_id, text.as_str()), (81, "Chiều thứ Bảy"));
+        let completion = |generation| LiveEvent::PollOptionAdded {
+            account_id: scope.account.clone(),
+            thread: scope.thread.clone(),
+            message_id: message.id.clone(),
+            poll_id: Some(81),
+            request_id,
+            generation,
+            privacy_revision: scope.privacy_revision,
+            outcome: PollOptionOutcome::Unknown,
+            detail: None,
+        };
+        polls.observe(completion(scope.generation + 1), Some(&scope), messages);
+        assert!(polls.view.as_ref().unwrap().addition.sending);
+        polls.observe(completion(scope.generation), Some(&scope), messages);
+        assert!(!polls.view.as_ref().unwrap().addition.sending);
+        assert_eq!(polls.view.as_ref().unwrap().addition.text, "Chiều thứ Bảy");
+        let mut frame = |events| {
+            vote_frame(
+                &ctx,
+                &message,
+                Access {
+                    scope: &scope,
+                    polls: &mut polls,
+                    worker: Some(&worker),
+                },
+                events,
+            )
+        };
+        let output = frame(Vec::new());
+        click_vote(&mut frame, &output, "Cập nhật bình chọn");
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            LiveCommand::LoadPollDetail { .. }
+        ));
     }
 
     #[test]

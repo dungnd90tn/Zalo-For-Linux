@@ -2139,3 +2139,11 @@ installer SHA-256 hashes verified. Real-service verification remains pending.
 ### Allowing members to add poll options at creation
 
 The compact interaction test enables additions, then hides results and checks that additions are cleared and disabled before submission. Protocol tests verify canonical settings and preserved legacy draft hashes. TLS fixtures cover successful creation and an interrupted request across restart. Light and Dark screenshots were inspected at 1200×780 and 640×480, including scrolling to the new setting. Adding options to an existing poll from the native UI remains pending.
+
+### Adding an option to an existing poll
+
+TLS/WSS tests check the original object payload, preservation of the current vote, a new server option, refusal when additions are disabled and suppression after an interrupted request across restart. Store tests cover schema 30 upgrade, exact digest settlement, account/group isolation and alias notices. UI interaction tests check explicit save and stale response rejection. Real-account verification remains pending. An uncertain add stays blocked across restart even if a later read displays the same label, because that label alone cannot identify the original request.
+
+Final all-feature library verification passed 943 tests with six ignored. Strict all-target, all-feature Clippy and formatting checks passed. Four synthetic X11 screenshots were inspected at 1200×780 and 640×480 in Light and Dark, including the expanded input hit area and visible save/cancel controls.
+
+The optimized live and signal-crypto build passed the offline schema 31 release smoke, including schema 30 upgrade, preservation of existing close guards and message history, restart idempotence and private profile permissions. Older clients reject the upgraded profile.

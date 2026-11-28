@@ -41,6 +41,8 @@ Trong bản đang phát triển, với bình chọn đang mở và công khai k�
 
 Thẻ bình chọn đang mở tự tải lại khi nhận thông báo khớp từ Zalo. Ứng dụng đợi thao tác chọn, sửa hoặc gửi phiếu kết thúc rồi mới cập nhật.
 
+Trong bình chọn công khai kết quả còn mở và cho phép bổ sung lựa chọn, dùng **Thêm phương án** để nhập một lựa chọn rồi bấm **Lưu phương án**. Phiếu đã chọn được giữ lại. Khi kết quả gửi chưa rõ, có thể cập nhật để xem trạng thái mới. Ứng dụng vẫn khóa gửi thêm qua lần mở lại để tránh tạo trùng phương án.
+
 Người tạo bình chọn, trưởng nhóm hoặc quản trị viên đủ quyền có thể chọn **Đóng bình chọn** và xác nhận để kết thúc trước hạn. Nếu chưa rõ kết quả, dùng **Cập nhật bình chọn** để đọc lại trạng thái từ Zalo.
 
 Trong bản đang phát triển, dùng biểu tượng **Tạo bình chọn** trên thanh soạn tin của nhóm để nhập câu hỏi và từ 2 đến 30 phương án. Có thể bật **Cho thành viên thêm phương án** khi tạo bình chọn công khai kết quả. Bật ẩn kết quả sẽ tắt quyền thêm phương án. Ba tùy chọn **Chọn nhiều**, **Ẩn danh** và **Ẩn kết quả trước khi bỏ phiếu** hoạt động độc lập. Tùy chọn ẩn kết quả chỉ cho xem số phiếu sau khi Zalo xác nhận người xem đã bỏ phiếu. Mục **Thời hạn** có bốn mốc nhanh, chế độ không giới hạn và **Ngày giờ tùy chọn**. Nhập ngày theo `DD/MM/YYYY` và giờ theo `HH:MM` trên thiết bị. Nếu ứng dụng báo chưa rõ kết quả, hãy kiểm tra tin nhắn trong nhóm. Ứng dụng chặn gửi lại cùng bản nháp và cài đặt qua cả lần mở lại.
@@ -192,7 +194,7 @@ Sau mỗi lần biên dịch bản mới, chạy lại trình cài đặt để 
 | Nội dung | Gửi ảnh gốc ngoài phạm vi JPEG hiện tại, gửi nhiều tệp, tin thoại mã hóa, tiếp tục lượt tải dở và các mẫu thẻ OA còn lại |
 | Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp ảnh/tệp, thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
 | Quản lý nhóm | Tạo nhóm, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
-| Bình chọn và tìm kiếm | Ghim khi tạo bình chọn, bổ sung phương án vào bình chọn hiện có từ client Linux, xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
+| Bình chọn và tìm kiếm | Ghim khi tạo bình chọn, xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
 | Tích hợp Linux | Khay hệ thống, thông báo sau khi thoát hẳn, chụp màn hình và kiểm tra trên nhiều môi trường desktop |
 | Đăng nhập và mã hóa | Đăng nhập số điện thoại và nhắn tin Signal/E2EE trong bản sử dụng thực tế |
 | Phân phối | Kho `apt`/`dnf` và cập nhật tự động (đã có gói `.deb`/`.rpm` cài thủ công), nhập bản sao lưu/lịch sử |

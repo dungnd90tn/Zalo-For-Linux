@@ -945,6 +945,7 @@ impl NativeApp {
                 | LiveEvent::PollDetailCapability { .. }
                 | LiveEvent::PollVoteFinished { .. }
                 | LiveEvent::PollCloseFinished { .. }
+                | LiveEvent::PollOptionAdded { .. }
         ) {
             let scope = self.poll_scope(state);
             state
@@ -4211,9 +4212,14 @@ pub(in crate::ui) mod tests {
                 can_edit_vote: editable,
                 can_close: close_scene.is_some(),
                 close_pending: false,
+                can_add_option: std::env::var_os("ZALO_UI_FIXTURE_POLL_ADD_OPTION").is_some(),
+                option_add_pending: false,
                 joined: Some(editable),
                 vote_pending: mode == "poll-vote-unknown",
             });
+            if std::env::var_os("ZALO_UI_FIXTURE_POLL_ADD_OPTION").is_some() {
+                polls.fixture_option_editor();
+            }
             match mode {
                 "poll-vote" => polls.fixture_choices(&[1]),
                 "poll-vote-multi" if close_scene.as_deref() == Some("confirm") => {
