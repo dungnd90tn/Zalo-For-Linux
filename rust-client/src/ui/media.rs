@@ -9,7 +9,7 @@ use crate::{
     },
 };
 pub(super) use cache::MediaCache;
-use cache::{DownloadView, Presentation, Viewer};
+use cache::{DownloadView, OriginalView, Presentation, Viewer};
 use eframe::egui::{self, vec2, RichText, Sense};
 
 const THUMBNAIL_FRAME: egui::Vec2 = vec2(330.0, 240.0);
@@ -562,14 +562,14 @@ fn thumbnail(
             if let Some((caption, original)) = viewer {
                 if response.clicked() {
                     if let Some(cache) = &mut cache {
-                        cache.viewer = Some(Viewer {
+                        cache.open_viewer(Viewer {
                             key,
                             caption: caption.into(),
                             original_url: original.map(str::to_owned),
                         });
                     }
                 }
-                response.on_hover_text("Xem ảnh xem trước · không tải thêm ảnh gốc");
+                response.on_hover_text("Xem ảnh · tải ảnh gốc khi bạn chọn");
             }
         }
         Presentation::Loading => {
@@ -616,9 +616,14 @@ pub(super) fn viewer(ctx: &egui::Context, cache: &mut MediaCache, enabled: bool)
     let caption = viewer.caption.clone();
     let original_url = viewer.original_url.clone();
     let original = original_url.as_deref().and_then(external_url);
-    let texture = cache.texture(&key);
+    let original_view = cache.original_view();
+    let texture = match &original_view {
+        OriginalView::Image(texture) => Some(texture.clone()),
+        _ => cache.texture(&key),
+    };
+    let original_loaded = matches!(original_view, OriginalView::Image(_));
     let mut open = true;
-    egui::Window::new("Ảnh xem trước")
+    egui::Window::new("Xem ảnh")
         .id(egui::Id::new("scoped_media_viewer"))
         .enabled(enabled)
         .open(&mut open)
@@ -641,13 +646,31 @@ pub(super) fn viewer(ctx: &egui::Context, cache: &mut MediaCache, enabled: bool)
                     let (rect, _) = ui.allocate_exact_size(frame, Sense::hover());
                     ui.painter()
                         .rect_filled(rect, 4.0, crate::theme::palette(ctx).hover);
-                    let size = super::visuals::fit_image(
-                        texture.size_vec2(),
-                        frame,
-                        ctx.pixels_per_point(),
-                    );
-                    let image_rect = egui::Rect::from_center_size(rect.center(), size);
-                    egui::Image::new(&texture).paint_at(ui, image_rect);
+                    if original_loaded && cache.original_pixels {
+                        let mut image_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        egui::ScrollArea::both()
+                            .id_salt((
+                                "original_pixels",
+                                &key.account_id,
+                                &key.thread_id,
+                                &key.message_id,
+                            ))
+                            .auto_shrink([false, false])
+                            .max_width(frame.x)
+                            .max_height(frame.y)
+                            .show(&mut image_ui, |ui| {
+                                let size = texture.size_vec2() / ctx.pixels_per_point();
+                                ui.add(egui::Image::new(&texture).fit_to_exact_size(size));
+                            });
+                    } else {
+                        let size = super::visuals::fit_image(
+                            texture.size_vec2(),
+                            frame,
+                            ctx.pixels_per_point(),
+                        );
+                        let image_rect = egui::Rect::from_center_size(rect.center(), size);
+                        egui::Image::new(&texture).paint_at(ui, image_rect);
+                    }
                 } else {
                     ui.label("Ảnh không còn trong cache. Đóng và mở lại từ hội thoại để tải lại.");
                 }
@@ -670,10 +693,7 @@ pub(super) fn viewer(ctx: &egui::Context, cache: &mut MediaCache, enabled: bool)
                                     ui.add(egui::Label::new(caption).wrap());
                                 });
                         }
-                        ui.label(
-                            RichText::new("Bản xem trước tĩnh có giới hạn kích thước.")
-                                .size(super::visuals::TEXT_SMALL),
-                        );
+                        original_controls(ui, cache, &original_view, original_url.as_deref());
                         if let Some(url) = original {
                             if ui.link("Mở ảnh gốc trong trình duyệt").clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -684,7 +704,63 @@ pub(super) fn viewer(ctx: &egui::Context, cache: &mut MediaCache, enabled: bool)
             });
         });
     if !open {
-        cache.viewer = None;
+        cache.close_viewer();
+    }
+}
+
+fn original_controls(
+    ui: &mut egui::Ui,
+    cache: &mut MediaCache,
+    view: &OriginalView,
+    original_url: Option<&str>,
+) {
+    match view {
+        OriginalView::Image(texture) => {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(!cache.original_pixels, "Vừa khung")
+                    .clicked()
+                {
+                    cache.original_pixels = false;
+                }
+                if ui.selectable_label(cache.original_pixels, "100%").clicked() {
+                    cache.original_pixels = true;
+                }
+                ui.label(format!("{} × {} px", texture.size()[0], texture.size()[1]));
+            });
+        }
+        OriginalView::Loading => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Đang tải ảnh gốc…");
+                if ui.button("Hủy tải ảnh gốc").clicked() {
+                    cache.cancel_original();
+                }
+            });
+        }
+        OriginalView::Idle | OriginalView::Failed(_) => {
+            let failed = matches!(view, OriginalView::Failed(_));
+            let label = if failed {
+                "Thử xem lại ảnh gốc"
+            } else {
+                "Xem ảnh gốc"
+            };
+            if original_url.is_some_and(|url| crate::app::media::thumbnail_url(url).is_ok())
+                && ui.button(label)
+                    .on_hover_text("Ảnh tĩnh PNG, JPEG, WebP hoặc JXL, tối đa 8 MiB và 4096 px mỗi chiều. Chế độ 100% giữ một pixel ảnh trên một pixel màn hình.")
+                    .clicked()
+            {
+                cache.start_original(ui.ctx());
+                ui.ctx().request_repaint();
+            }
+            let status = match view {
+                OriginalView::Failed(crate::app::media::MediaFailure::Resource) => {
+                    "Ảnh vượt giới hạn xem trong ứng dụng. Bạn vẫn có thể tải ảnh gốc.".into()
+                }
+                OriginalView::Failed(reason) => reason.to_string(),
+                _ => "Bản xem trước tĩnh có giới hạn kích thước.".into(),
+            };
+            ui.label(RichText::new(status).size(super::visuals::TEXT_SMALL));
+        }
     }
 }
 
@@ -725,7 +801,8 @@ mod tests {
         };
         let _ = render(&mut cache, vec![]);
         let out = render(&mut cache, vec![]);
-        for label in ["Mở ảnh gốc trong trình duyệt", "Tải ảnh gốc"] {
+        for label in ["Xem ảnh gốc", "Mở ảnh gốc trong trình duyệt", "Tải ảnh gốc"]
+        {
             let position = out
                 .shapes
                 .iter()
@@ -750,6 +827,8 @@ mod tests {
                     ],
                 );
                 assert!(result.platform_output.open_url.is_none());
+                assert!(matches!(cache.original_view(), OriginalView::Idle));
+                assert!(!cache.original_pixels);
                 assert!(matches!(
                     cache.download_view(&MediaKey {
                         url: original.into(),
@@ -757,6 +836,107 @@ mod tests {
                     }),
                     DownloadView::Idle
                 ));
+            }
+        }
+    }
+
+    #[test]
+    fn original_viewing_is_explicit_cancellable_and_native_pixels_do_not_follow_window_size() {
+        for pixels_per_point in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            super::super::visuals::install(&ctx);
+            ctx.style_mut(|style| style.animation_time = 0.0);
+            let key = MediaKey {
+                account_id: "11".into(),
+                thread_id: "d:22".into(),
+                message_id: "1".into(),
+                url: "https://f1.zdn.vn/thumb.png".into(),
+            };
+            let mut cache = MediaCache::default();
+            cache.seed(&ctx, key.clone(), 1, 16, 16, vec![120; 16 * 16 * 4]);
+            cache.open_viewer(Viewer {
+                key,
+                caption: String::new(),
+                original_url: Some("https://f1.zdn.vn/original.png".into()),
+            });
+            let render = |cache: &mut MediaCache, size, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(pixels_per_point);
+                ctx.run(input, |ctx| viewer(ctx, cache, true))
+            };
+            let click_label = |cache: &mut MediaCache, label: &str| {
+                let size = vec2(640.0, 480.0);
+                let _ = render(cache, size, vec![]);
+                let out = render(cache, size, vec![]);
+                let position = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == label => {
+                            Some(text.pos + text.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                for pressed in [true, false] {
+                    render(
+                        cache,
+                        size,
+                        vec![
+                            egui::Event::PointerMoved(position),
+                            egui::Event::PointerButton {
+                                pos: position,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
+                }
+            };
+            let _ = render(&mut cache, vec2(640.0, 480.0), vec![]);
+            assert!(matches!(cache.original_view(), OriginalView::Idle));
+            click_label(&mut cache, "Xem ảnh gốc");
+            assert!(matches!(cache.original_view(), OriginalView::Loading));
+            click_label(&mut cache, "Hủy tải ảnh gốc");
+            assert!(matches!(cache.original_view(), OriginalView::Idle));
+            cache.seed_original(&ctx, "ready");
+            let OriginalView::Image(texture) = cache.original_view() else {
+                panic!("fixture original ready")
+            };
+            click_label(&mut cache, "100%");
+            assert!(cache.original_pixels);
+            for size in [
+                vec2(640.0, 480.0),
+                vec2(1200.0, 780.0),
+                vec2(1920.0, 1080.0),
+            ] {
+                let mut painted = None;
+                for _ in 0..3 {
+                    let out = render(&mut cache, size, vec![]);
+                    painted = out.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.fill_texture_id == texture.id() => {
+                            Some(rect.rect.size())
+                        }
+                        egui::Shape::Mesh(mesh) if mesh.texture_id == texture.id() => {
+                            Some(mesh.calc_bounds().size())
+                        }
+                        _ => None,
+                    });
+                }
+                let painted = painted.expect("100% image is painted inside a scrolling viewport");
+                assert!(
+                    (painted - texture.size_vec2() / pixels_per_point).length() < 0.1,
+                    "physical pixels must stay 1:1: {painted:?} DPI={pixels_per_point}"
+                );
             }
         }
     }

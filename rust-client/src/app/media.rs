@@ -11,6 +11,15 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+mod original;
+pub use original::{
+    OriginalEvent, OriginalLoader, MAX_ORIGINAL_ENCODED_BYTES, MAX_ORIGINAL_PIXELS,
+    MAX_ORIGINAL_SIDE,
+};
+#[cfg(test)]
+#[path = "media/original_tests.rs"]
+mod original_tests;
+
 pub const MAX_THUMBNAIL_SIDE: u32 = 1024;
 const REQUESTS: usize = 16;
 const EVENTS: usize = 2;
@@ -344,6 +353,17 @@ async fn fetch(
     url: url::Url,
     thumbnail_side: u32,
 ) -> std::result::Result<Thumbnail, MediaFailure> {
+    let bytes = fetch_bytes(client, url).await?;
+    // A previous pane can finish one synchronous decode after cancellation.
+    // This process-wide permit prevents rapid pane changes from multiplying
+    // simultaneous decoders; it contains no account or media data.
+    let _permit = decode_slot().await?;
+    decode_with_side(&bytes, thumbnail_side)
+}
+async fn fetch_bytes(
+    client: &reqwest::Client,
+    url: url::Url,
+) -> std::result::Result<Vec<u8>, MediaFailure> {
     let mut response = client
         .get(url)
         .header(
@@ -369,11 +389,7 @@ async fn fetch(
         }
         bytes.extend_from_slice(&chunk);
     }
-    // A previous pane can finish one synchronous decode after cancellation.
-    // This process-wide permit prevents rapid pane changes from multiplying
-    // simultaneous decoders; it contains no account or media data.
-    let _permit = decode_slot().await?;
-    decode_with_side(&bytes, thumbnail_side)
+    Ok(bytes)
 }
 async fn decode_slot() -> std::result::Result<tokio::sync::SemaphorePermit<'static>, MediaFailure> {
     static DECODE_SLOT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();

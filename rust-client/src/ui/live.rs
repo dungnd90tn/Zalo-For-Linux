@@ -4278,6 +4278,9 @@ pub(in crate::ui) mod tests {
                                 photo.caption.clone(),
                                 photo.original_url.clone(),
                             );
+                            if let Ok(mode) = std::env::var("ZALO_UI_FIXTURE_PHOTO_ORIGINAL") {
+                                state.media.seed_original(ctx, &mode);
+                            }
                         }
                     }
                 }

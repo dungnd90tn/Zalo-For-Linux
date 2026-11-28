@@ -312,11 +312,26 @@ measurements. JXL ignores ancillary boxes and refuses ICC expansion, animation,
 preview frames and unsupported extra channels. One process-wide decode permit
 prevents concurrent decoders across rapid pane changes. Thumbnails fit 1024².
 
-Worker and GPU caches each retain at most 32 entries/16 MiB of pixel payload;
+Thumbnail worker and GPU caches each retain at most 32 entries/16 MiB of pixel payload;
 request/result queues hold 16/2 items. Cache entries/results retain account,
 thread, message and generation scope. Pixel caches are memory-only. Failure has
 a 30-second retry cooldown and explicit retry; closed workers can be recreated.
-Cached thumbnails open a native viewer without downloading an original. **Tải ảnh gốc**
+Cached thumbnails open a native viewer without downloading an original.
+
+**Xem ảnh gốc** explicitly requests the descriptor original URL, matching the
+original viewer source distinction (`compact-app-pc.*.js:170993–171065`). A separate
+one-request/one-result memory-only worker applies the same CDN, no-cookie,
+no-redirect and 8 MiB streaming rules. Source headers must fit 4096 pixels per side
+and 16 Mi pixels before decoding. Static PNG/JPEG/WebP/JXL retain source pixels,
+with decoder orientation applied in memory. APNG/animated WebP are refused.
+A process-wide decoder permit prevents concurrent decodes across cancellation.
+The viewer retains one separate original texture, checks the GPU texture limit
+and rejects late results by account/thread/message/URL/generation/request ID.
+Closing, changing scope or revoking visibility releases it. Fit does not upscale,
+and 100% uses source pixels divided by device scale with two-axis scrolling.
+Viewing never saves a file.
+
+**Tải ảnh gốc**
 on the photo card and viewer shares one transfer keyed by account/thread/message/original
 URL. The source `saveImageData` queue (`compact-app-pc.*.js:153214`) likewise takes a
 URL and destination separately from displayed pixels. Native saves the original bytes
@@ -330,7 +345,7 @@ capped at 100 MiB, never overwrite existing files, and cancel even during a stal
 response, cleaning the private partial file. An unsolicited HTTP 206 is refused.
 The viewer footer scrolls within its bound so save actions remain reachable in compact
 windows and with long captions. Browser navigation still requires a separate explicit
-click. Full-resolution in-app viewing and universal OA actions remain pending.
+click. Universal OA actions remain pending.
 See [file transfer limits](PROTOCOL_FILES.md#receiving-files-implemented-unverified-against-the-real-service).
 Local HTTP and synthetic UI checks establish these behaviors, not production CDN acceptance.
 

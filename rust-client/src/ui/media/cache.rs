@@ -1,6 +1,9 @@
 //! Bounded GPU presentation cache. Decoding/downloads are delegated to app::media.
 use crate::app::download::{DownloadEvent, DownloadFailure, FileDownloader, Progress};
-use crate::app::media::{MediaEvent, MediaFailure, MediaKey, MediaLoader, MAX_THUMBNAIL_SIDE};
+use crate::app::media::{
+    MediaEvent, MediaFailure, MediaKey, MediaLoader, OriginalEvent, OriginalLoader,
+    MAX_ORIGINAL_PIXELS, MAX_ORIGINAL_SIDE, MAX_THUMBNAIL_SIDE,
+};
 use eframe::egui;
 use lru::LruCache;
 use std::{
@@ -39,6 +42,18 @@ pub(super) enum Presentation {
     Loading,
     Unavailable(String),
 }
+pub(super) enum OriginalView {
+    Idle,
+    Loading,
+    Failed(MediaFailure),
+    Image(egui::TextureHandle),
+}
+struct Original {
+    key: MediaKey,
+    generation: u64,
+    request_id: u64,
+    view: OriginalView,
+}
 pub(super) struct Viewer {
     pub key: MediaKey,
     pub caption: String,
@@ -54,6 +69,10 @@ pub(crate) struct MediaCache {
     downloader: Option<FileDownloader>,
     downloads: LruCache<MediaKey, Download>,
     bytes: usize,
+    original: Option<Original>,
+    original_loader: Option<OriginalLoader>,
+    original_serial: u64,
+    pub(super) original_pixels: bool,
     pub(super) viewer: Option<Viewer>,
     pub(in crate::ui) voice: crate::ui::voice::Playback,
     #[cfg(test)]
@@ -71,6 +90,10 @@ impl Default for MediaCache {
             downloader: None,
             downloads: LruCache::new(NonZeroUsize::new(STATES).unwrap()),
             bytes: 0,
+            original: None,
+            original_loader: None,
+            original_serial: 0,
+            original_pixels: false,
             viewer: None,
             voice: Default::default(),
             #[cfg(test)]
@@ -88,7 +111,7 @@ impl MediaCache {
             .as_ref()
             .is_some_and(|viewer| matches(&viewer.key))
         {
-            self.viewer = None;
+            self.close_viewer();
         }
         self.voice.clear_message(account, thread, id);
 
@@ -125,7 +148,7 @@ impl MediaCache {
         {
             self.loader = None;
             self.states.clear();
-            self.viewer = None;
+            self.close_viewer();
             self.voice.clear();
             self.startup_retry = None;
             self.scope = Some((thread.into(), generation));
@@ -242,6 +265,28 @@ impl MediaCache {
         if *remaining == 0 || Instant::now() >= deadline {
             return;
         }
+        if let Some(event) = self
+            .original_loader
+            .as_mut()
+            .and_then(OriginalLoader::try_event)
+        {
+            *remaining -= 1;
+            self.apply_original(ctx, event);
+            ctx.request_repaint();
+            return;
+        }
+        if self
+            .original_loader
+            .as_ref()
+            .is_some_and(OriginalLoader::is_closed)
+        {
+            self.original_loader = None;
+            if let Some(original) = &mut self.original {
+                if matches!(original.view, OriginalView::Loading) {
+                    original.view = OriginalView::Failed(MediaFailure::Network);
+                }
+            }
+        }
         self.retire_closed_downloader();
         if let Some(event) = self.downloader.as_mut().and_then(FileDownloader::try_event) {
             *remaining -= 1;
@@ -265,6 +310,145 @@ impl MediaCache {
             self.apply(ctx, event);
         }
         ctx.request_repaint();
+    }
+    pub(super) fn open_viewer(&mut self, viewer: Viewer) {
+        self.close_viewer();
+        self.viewer = Some(viewer);
+    }
+    pub(super) fn close_viewer(&mut self) {
+        self.cancel_original();
+        self.viewer = None;
+    }
+    pub(super) fn cancel_original(&mut self) {
+        self.original_loader = None;
+        self.original = None;
+        self.original_pixels = false;
+    }
+    pub(super) fn original_view(&self) -> OriginalView {
+        match self.original.as_ref().map(|original| &original.view) {
+            None | Some(OriginalView::Idle) => OriginalView::Idle,
+            Some(OriginalView::Loading) => OriginalView::Loading,
+            Some(OriginalView::Failed(reason)) => OriginalView::Failed(*reason),
+            Some(OriginalView::Image(texture)) => OriginalView::Image(texture.clone()),
+        }
+    }
+    /// An original is loaded only after explicit action in the matching viewer.
+    pub(super) fn start_original(&mut self, ctx: &egui::Context) {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        let Some(url) = viewer
+            .original_url
+            .as_deref()
+            .filter(|url| crate::app::media::thumbnail_url(url).is_ok())
+        else {
+            return;
+        };
+        let Some((_, generation)) = self.scope.as_ref() else {
+            return;
+        };
+        if !self.matches(&viewer.key, *generation) {
+            return;
+        }
+        let key = MediaKey {
+            url: url.into(),
+            ..viewer.key.clone()
+        };
+        let generation = *generation;
+        self.cancel_original();
+        self.original_serial = self.original_serial.wrapping_add(1).max(1);
+        let request_id = self.original_serial;
+        self.original = Some(Original {
+            key: key.clone(),
+            generation,
+            request_id,
+            view: OriginalView::Loading,
+        });
+        #[cfg(test)]
+        if self.fixture_only {
+            return;
+        }
+        let repaint = ctx.clone();
+        let loader = OriginalLoader::new(
+            key.account_id.clone(),
+            Arc::new(move || repaint.request_repaint()),
+        );
+        if let Ok(mut loader) = loader {
+            if loader.start(key, generation, request_id) {
+                self.original_loader = Some(loader);
+                return;
+            }
+        }
+        self.original.as_mut().unwrap().view = OriginalView::Failed(MediaFailure::Network);
+    }
+    fn apply_original(&mut self, ctx: &egui::Context, event: OriginalEvent) {
+        let (key, generation, request_id) = match &event {
+            OriginalEvent::Ready {
+                key,
+                generation,
+                request_id,
+                ..
+            }
+            | OriginalEvent::Failed {
+                key,
+                generation,
+                request_id,
+                ..
+            } => (key, *generation, *request_id),
+        };
+        let viewer_matches = self.viewer.as_ref().is_some_and(|viewer| {
+            viewer.key.account_id == key.account_id
+                && viewer.key.thread_id == key.thread_id
+                && viewer.key.message_id == key.message_id
+                && viewer.original_url.as_deref() == Some(key.url.as_str())
+        });
+        if !self.matches(key, generation)
+            || !viewer_matches
+            || !self.original.as_ref().is_some_and(|original| {
+                original.key == *key
+                    && original.generation == generation
+                    && original.request_id == request_id
+                    && matches!(original.view, OriginalView::Loading)
+            })
+        {
+            return;
+        }
+        self.original_loader = None;
+        let view = match event {
+            OriginalEvent::Failed { reason, .. } => OriginalView::Failed(reason),
+            OriginalEvent::Ready {
+                width,
+                height,
+                rgba,
+                ..
+            } => {
+                let expected = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|pixels| pixels.checked_mul(4));
+                let max_texture = ctx.input(|input| input.max_texture_side);
+                if width == 0
+                    || height == 0
+                    || width > MAX_ORIGINAL_SIDE
+                    || height > MAX_ORIGINAL_SIDE
+                    || width as usize > max_texture
+                    || height as usize > max_texture
+                    || u64::from(width) * u64::from(height) > MAX_ORIGINAL_PIXELS
+                    || expected != Some(rgba.len())
+                {
+                    OriginalView::Failed(MediaFailure::Resource)
+                } else {
+                    OriginalView::Image(ctx.load_texture(
+                        "zalo-media-original",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [width as usize, height as usize],
+                            &rgba,
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    ))
+                }
+            }
+        };
+        self.original.as_mut().unwrap().view = view;
     }
     pub(super) fn download_view(&mut self, key: &MediaKey) -> DownloadView {
         match self.downloads.get(key) {
@@ -447,11 +631,58 @@ impl MediaCache {
     }
     #[cfg(test)]
     pub fn seed_viewer(&mut self, key: MediaKey, caption: String, original_url: Option<String>) {
-        self.viewer = Some(Viewer {
+        self.open_viewer(Viewer {
             key,
             caption,
             original_url,
         });
+    }
+    #[cfg(test)]
+    pub fn seed_original(&mut self, ctx: &egui::Context, mode: &str) {
+        self.start_original(ctx);
+        let Some(original) = &self.original else {
+            return;
+        };
+        let key = original.key.clone();
+        let generation = original.generation;
+        let request_id = original.request_id;
+        if mode == "loading" {
+            return;
+        }
+        let event = if mode == "failed" {
+            OriginalEvent::Failed {
+                key,
+                generation,
+                request_id,
+                reason: MediaFailure::Network,
+            }
+        } else {
+            let colors = crate::theme::palette(ctx);
+            let (width, height) = (1600, 1000);
+            let mut rgba = Vec::with_capacity(width * height * 4);
+            for y in 0..height {
+                for x in 0..width {
+                    let color = if x % 200 < 6 || y % 200 < 6 {
+                        colors.text_primary
+                    } else if (x / 200 + y / 200) % 2 == 0 {
+                        colors.primary
+                    } else {
+                        colors.surface
+                    };
+                    rgba.extend_from_slice(&color.to_array());
+                }
+            }
+            OriginalEvent::Ready {
+                key,
+                generation,
+                request_id,
+                width: width as u32,
+                height: height as u32,
+                rgba: Arc::new(rgba),
+            }
+        };
+        self.apply_original(ctx, event);
+        self.original_pixels = mode == "pixels";
     }
     #[cfg(test)]
     pub fn seed_failure(&mut self, key: MediaKey, generation: u64) {
@@ -495,6 +726,99 @@ mod tests {
             height: side,
             rgba: Arc::new(vec![120; side as usize * side as usize * 4]),
         }
+    }
+
+    fn open_original(cache: &mut MediaCache, ctx: &egui::Context) {
+        let thumbnail = key("original");
+        cache.seed(ctx, thumbnail.clone(), 5, 2, 2, vec![120; 16]);
+        cache.open_viewer(Viewer {
+            key: thumbnail,
+            caption: String::new(),
+            original_url: Some("https://f1.zdn.vn/original.png".into()),
+        });
+        cache.start_original(ctx);
+    }
+    fn original_ready(original: &Original) -> OriginalEvent {
+        OriginalEvent::Ready {
+            key: original.key.clone(),
+            generation: original.generation,
+            request_id: original.request_id,
+            width: 2,
+            height: 2,
+            rgba: Arc::new(vec![140; 16]),
+        }
+    }
+    #[test]
+    fn originals_are_explicit_scoped_and_released_without_growing_thumbnail_cache() {
+        let ctx = egui::Context::default();
+        let mut cache = MediaCache::default();
+        open_original(&mut cache, &ctx);
+        assert!(
+            cache.original_loader.is_none(),
+            "synthetic fixtures never use the network"
+        );
+        assert!(matches!(cache.original_view(), OriginalView::Loading));
+        let stale = original_ready(cache.original.as_ref().unwrap());
+        cache.cancel_original();
+        cache.start_original(&ctx);
+        cache.apply_original(&ctx, stale);
+        assert!(matches!(cache.original_view(), OriginalView::Loading));
+        let accepted = original_ready(cache.original.as_ref().unwrap());
+        cache.apply_original(&ctx, accepted);
+        assert!(matches!(cache.original_view(), OriginalView::Image(_)));
+        assert_eq!((cache.textures.len(), cache.bytes), (1, 16));
+        let old = original_ready(cache.original.as_ref().unwrap());
+        cache.close_viewer();
+        assert!(matches!(cache.original_view(), OriginalView::Idle));
+        cache.apply_original(&ctx, old);
+        assert!(matches!(cache.original_view(), OriginalView::Idle));
+        open_original(&mut cache, &ctx);
+        let old = original_ready(cache.original.as_ref().unwrap());
+        cache.scope("11", "g:22", 6);
+        cache.apply_original(&ctx, old);
+        assert!(matches!(cache.original_view(), OriginalView::Idle));
+        open_original(&mut cache, &ctx);
+        let old = original_ready(cache.original.as_ref().unwrap());
+        cache.forget_message("11", "d:22", "original");
+        cache.apply_original(&ctx, old);
+        assert!(!cache.has_viewer());
+        assert!(matches!(cache.original_view(), OriginalView::Idle));
+    }
+    #[test]
+    fn originals_reject_foreign_urls_requests_and_invalid_pixels_before_upload() {
+        let ctx = egui::Context::default();
+        let mut cache = MediaCache::default();
+        open_original(&mut cache, &ctx);
+        let mut wrong = original_ready(cache.original.as_ref().unwrap());
+        if let OriginalEvent::Ready { key, .. } = &mut wrong {
+            key.url.push_str("?other");
+        }
+        cache.apply_original(&ctx, wrong);
+        assert!(matches!(cache.original_view(), OriginalView::Loading));
+        let mut too_large = original_ready(cache.original.as_ref().unwrap());
+        if let OriginalEvent::Ready { width, .. } = &mut too_large {
+            *width = MAX_ORIGINAL_SIDE + 1;
+        }
+        cache.apply_original(&ctx, too_large);
+        assert!(matches!(
+            cache.original_view(),
+            OriginalView::Failed(MediaFailure::Resource)
+        ));
+        cache.start_original(&ctx);
+        let mut malformed = original_ready(cache.original.as_ref().unwrap());
+        if let OriginalEvent::Ready { rgba, .. } = &mut malformed {
+            *rgba = Arc::new(vec![0; 3]);
+        }
+        cache.apply_original(&ctx, malformed);
+        assert!(matches!(
+            cache.original_view(),
+            OriginalView::Failed(MediaFailure::Resource)
+        ));
+        cache.cancel_original();
+        cache.viewer.as_mut().unwrap().original_url =
+            Some("https://example.invalid/private.jpg".into());
+        cache.start_original(&ctx);
+        assert!(matches!(cache.original_view(), OriginalView::Idle));
     }
 
     #[test]
