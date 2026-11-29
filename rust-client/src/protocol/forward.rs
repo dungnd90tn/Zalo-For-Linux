@@ -32,6 +32,12 @@ pub(crate) struct ForwardReference {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ForwardMarker {
     Ordinary,
+    PhotoSource {
+        client_id: Option<String>,
+        eligible: Option<bool>,
+        forwarded: bool,
+        reference: Option<ForwardReference>,
+    },
     Parsed(ForwardReference),
     Unavailable,
     /// Authenticated structured webchat, without proof of an ordinary text echo.
@@ -81,6 +87,45 @@ impl ForwardReference {
             root_msg_ref: source.clone(),
             source,
             fw_lvl: 1,
+        })
+    }
+
+    /// Builds reference identity only. The SQLite caller separately proves ordinary
+    /// immutable photo content, no previous forward, current visibility and eligibility.
+    /// This intentionally does not relax text forwarding or media-reply eligibility.
+    pub(crate) fn from_photo_source(message: &Message) -> Result<Self, WireError> {
+        if !message.photo_forward_candidate()
+            || message.sticker.is_some()
+            || !message.mentions.is_empty()
+            || !(1..=MAX_CLIENT_ID as i64).contains(&message.sent_at_ms)
+        {
+            return Err(WireError::Unsupported);
+        }
+        numeric_id(&message.account_id)?;
+        numeric_id(&message.id)?;
+        numeric_id(&message.sender)?;
+        let source = Target::from_thread(&message.thread_id)?;
+        if source.kind != ThreadKind::Direct {
+            return Err(WireError::Unsupported);
+        }
+        let cli = message
+            .source_client_id
+            .as_deref()
+            .ok_or(WireError::Unsupported)?;
+        numeric_id(cli)?;
+        let mut digest = Md5::new();
+        digest.update(cli.as_bytes());
+        digest.update(message.sender.as_bytes());
+        digest.update(source.remote_id.as_bytes());
+        let root = ForwardRoot {
+            id: format!("{:x}", digest.finalize()),
+            ts: message.sent_at_ms,
+            log_src_type: 1,
+        };
+        Ok(Self {
+            source: root.clone(),
+            fw_lvl: 1,
+            root_msg_ref: root,
         })
     }
 

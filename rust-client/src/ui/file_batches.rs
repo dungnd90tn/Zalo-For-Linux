@@ -389,11 +389,12 @@ impl NativeApp {
                 .any(|conversation| conversation.id == thread && conversation.group_left);
         #[cfg(test)]
         let available = available || state.file_batches.fixture;
-        let other_upload = state
-            .uploads
-            .transfer
-            .as_ref()
-            .is_some_and(|transfer| transfer.busy() || transfer.review());
+        let other_upload = state.uploads.photo_forward_blocked
+            || state
+                .uploads
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.busy() || transfer.review());
         let can_send = state
             .file_batches
             .can_submit(&thread, available, other_upload);

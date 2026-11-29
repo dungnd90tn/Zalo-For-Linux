@@ -497,7 +497,7 @@ impl NativeApp {
                         }
                         forward_selected = button.clicked();
                         button.on_disabled_hover_text(
-                            "Cần kết nối và tin văn bản gốc đủ điều kiện trong chat cá nhân hoặc nhóm.",
+                            "Cần kết nối và tin gốc đủ điều kiện. Ảnh hiện chỉ hỗ trợ ảnh JPEG tĩnh riêng lẻ từ chat cá nhân đến một người bạn; chưa gồm nhóm, album hoặc tệp.",
                         );
                     }
                     #[cfg(feature = "messaging")]

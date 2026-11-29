@@ -89,9 +89,10 @@ No live account is used by these fixtures.
 ## Remaining scope
 
 Cloud files above 100 MiB, resumable transfer, folder upload and encrypted file
-sending remain unavailable. Forwarding an existing photo/file is a separate
-contract from uploading a newly selected source; photo forwarding remains pending
-as described in [the media plan](PROTOCOL_MEDIA.md#photo-forwarding-pending).
+sending remain unavailable. Forwarding an existing file remains pending and is
+separate from uploading a newly selected source. The bounded direct-JPEG path is
+described in [ordinary direct-photo forwarding](PROTOCOL_MEDIA.md#ordinary-direct-photo-forwarding);
+group, album and encrypted-photo forwarding remain pending.
 
 ## Receiving files (implemented, unverified against the real service)
 

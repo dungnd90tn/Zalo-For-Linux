@@ -199,32 +199,87 @@ receipt recovery and unresolved-send guards; explicit future selection of an
 accepted file remains possible. See [file batching](PROTOCOL_FILES.md#sequential-multiple-file-sending)
 for limits, progress ordering and the current test-execution boundary.
 
-## Photo forwarding (pending)
+## Ordinary direct-photo forwarding
 
-Forwarding stored media is not implemented by the new file-selection queue.
+The native path supports one ordinary stored JPEG from a direct conversation to
+one verified, unblocked friend in a direct conversation. It does not reuse
+the old resource URL as a final send. An explicit action downloads the source from
+the existing approved HTTPS CDN policy, without account cookies, bearer data or
+redirects, up to 5 MiB. The bounded photo preparation worker verifies JPEG input
+and prepares an HD JPEG using current server limits. One photo upload supplies
+fresh resource URLs before the separate FILE `/api/message/forward` request.
+
 The original shared worker
 `default-login-main-startup-shared-worker-znotification.9e3e92e88644da772301.js`
-uses the FILE service `/api/message/forward` or `/api/group/forward` for single
-forwarding (lines 400085–400113). `transformForwardMessage` serializes a distinct
-`msgType`, `msgInfo`, source/reference metadata and target (400063–400084).
-Its multi-forward text/sticker/link enum is separate (385599–385645); the native
-text `mforward` contract must not be extended by assuming its numeric types also
-represent photos.
+provides the source contract: `createContentForward` (474110–474164), primary URL
+selection (474204–474206), `transformForwardMessage` (400063–400084) and the FILE
+single-forward endpoint (400085–400113). `photo_forward_oracle.cjs` executes the
+ordinary reupload content and request builders with synthetic inputs. The fresh
+raw/original URL wins over HD/normal; this primary URL also supplies forwarded
+`hdUrl` when the fresh upload has HD. The request uses numeric `msgType: 2`, one
+string client ID, `toId`, `imei`, `ttl: 0`, serialized `msgInfo`, and source-derived
+reference/decor metadata. Absent properties and preview data are omitted. Native canonical photos store a
+local send caption in `description`; an empty source title falls back to that
+bound caption when preparing the forwarding title. A nonempty source title wins,
+and the original stored media stays unchanged. The
+ordinary source branch's `jcp` convertible marker is retained; it does not mean
+the client downloads or uploads JPEG XL. Text `mforward` uses a distinct enum and
+receipt shape and remains separate.
 
-The original photo branch uses stored URL/size metadata only when `disable_clone`
-is enabled (385310–385355). Otherwise ordinary photos enter the media forwarding
-handler; another controller explicitly records `forwardType: "reupload"`
-(141865–141884). These branches are not evidence that sending a photo URL alone
-is universally supported.
+An authenticated source proof binds account, thread, message, sender, real source
+client ID, timestamp and complete canonical media. Eligibility requires explicit
+ordinary TTL zero and no encryption, previous forward, album/original/sticker
+markers, unsupported properties or preview metadata. Missing TTL alone does not
+invent a proof or revoke an earlier positive proof. Both source and recipient
+need a fresh complete 563 metadata snapshot, with every page checked for encrypted
+or pending peers. Verified conversation TTL snapshots must establish both scopes
+as ordinary before download and again before final dispatch. Privacy, source
+fingerprint and destination eligibility are rechecked at worker boundaries.
+Photo client IDs do not enable text replies or relax text-forward eligibility.
 
-The staged work remains: (1) map source eligibility, clone/renew versus reupload
-requirements and exact source/reference fields; (2) implement one bounded ordinary
-photo transfer with account/recipient binding and a typed durable receipt;
-(3) exercise TLS/WSS acceptance, refusal, uncertain delivery, restart/replay and
-privacy/cancellation before exposing the action; (4) separately assess arbitrary
-file and encrypted-media forwarding. Preserve the canonical source media, and
-keep unsupported forwarding disabled. Production compatibility still needs
-separate explicit acceptance.
+Schema 33 adds `photo_forward_sources` and a separate `photo_forward_outbox`.
+The ledger binds the source fingerprint, destination, client ID, forward reference,
+exact final parameters with SHA-256, canonical media and send state. Typed ordinary
+HTTP receipts require `msgId` and a positive timestamp; explicit client/recipient
+fields must agree. E2EE `minGlobalMsgId`, multi-forward arrays and contradictory
+aliases are refused. A matching own photo push can settle the same intent before
+the HTTP receipt, including a lost HTTP result, only with matching client, target,
+reference and fresh canonical media. The ledger also binds the positive bounded
+`fileSize` from the authenticated upload completion; if absent, it uses the
+prepared JPEG byte count. It never derives this bound from `hdSize` or the echo.
+The known `params.fileSize` enrichment must match that resource size exactly;
+caption, URLs, dimensions, reference and every other
+field stay bound. The source-supported object/string `params` forms and equivalent
+numeric-string dimensions are decoded only for comparison. Unknown fields and
+unsupported media markers remain refused. The first authenticated matching push
+retains its full server media JSON, including its parameter representation; later
+replay must match those bytes. An HTTP receipt arriving before or after that push,
+and local receipt repair after restart, preserve that server content instead of
+replacing it with synthetic metadata. An unbound push is insufficient. Canonical
+history publication precedes the terminal UI result; text drafts stay separate.
+
+Cancellation is bound to request, source and target. After possible final dispatch,
+cancellation or an uncorrelated response remains unknown. Restart interrupts
+pre-dispatch work, preserves uncertain delivery, repairs known receipts locally
+and never automatically downloads, uploads or forwards again. Uncertain source/
+recipient pairs remain blocked. Authenticated source recall invalidates the verified
+proof and redacts only the matching incoming direct-photo source, requiring its
+exact author, client ID and immutable content proof. A notice arriving before the
+photo or before a positive source proof stays pending until those bindings match.
+This does not enable recall for arbitrary incoming media.
+
+Protocol and loopback TLS/WSS regressions cover source-derived request shape,
+receipt aliases, fresh URLs, source/target TTL and encryption, missing proof,
+unsupported source metadata, scoped cancellation, recall, own-push ordering and
+restart suppression. Execution results belong in [VALIDATION.md](VALIDATION.md);
+fixture presence alone does not establish a passing run or production acceptance.
+
+Still pending: group sources or destinations, multiple recipients, albums,
+original/animated/sticker photos, JPEG XL and encrypted-media forwarding. Arbitrary
+file forwarding is a separate feature. The original stored-URL renewal path requires
+media lifecycle checks (98652 and 99550 onward), while the direct URL branch is
+conditional on `disable_clone` (385310–385355). Those branches do not justify
+unconditionally forwarding any stored URL; broader forwarding remains disabled.
 
 ## Ordinary single-photo HD sending
 

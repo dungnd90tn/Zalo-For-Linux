@@ -153,6 +153,16 @@ pub(super) async fn verify_target_ttl(
     Ok(fetch_ttl_snapshot(client, session).await?.proof(target)?)
 }
 
+pub(super) async fn verify_photo_forward_ttl(
+    client: &reqwest::Client,
+    session: &VerifiedSession,
+    source: &Target,
+    target: &Target,
+) -> Result<(TargetTtlProof, TargetTtlProof)> {
+    let snapshot = fetch_ttl_snapshot(client, session).await?;
+    Ok((snapshot.proof(source)?, snapshot.proof(target)?))
+}
+
 pub(super) async fn target_ttl_ms(
     client: &reqwest::Client,
     session: &VerifiedSession,

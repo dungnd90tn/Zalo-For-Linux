@@ -24,6 +24,7 @@ Dự án kết hợp giao diện `egui`/`eframe`, lịch sử trò chuyện lưu
 - **Gửi ảnh gốc** (bản đang phát triển). Chọn **Ảnh gốc** khi Zalo xác nhận quyền cho tài khoản. Chế độ này giữ dữ liệu nén của JPEG tối đa 5 MiB và 2560 px mỗi chiều, bỏ metadata APP1. Dùng nút đính kèm tệp để gửi nguyên từng byte, kể cả metadata.
 - **Sticker và cảm xúc.** Gửi sticker mặc định, tìm theo từ khóa hoặc mở **Bộ nhãn dán** để duyệt và gửi từ các bộ công khai mà phiên Zalo trả trực tiếp trong danh mục. Menu chuột phải có sáu cảm xúc và thao tác sao chép nhiều tin văn bản trên trang hiện tại.
 - **Chuyển tiếp và thu hồi:** chuyển tiếp một tin văn bản đủ điều kiện từ chat cá nhân hoặc nhóm thường dưới 100 thành viên đến tối đa 10 đích. Có thể chọn cả bạn bè và nhóm đủ điều kiện, rồi xem kết quả từng đích. Bấm chuột phải và chọn **Thu hồi** cho tin văn bản thông thường do bạn gửi còn trong thời hạn cho phép. Thu hồi áp dụng trong chat cá nhân và nhóm thường tối đa 100 thành viên mà bạn vẫn tham gia.
+- **Chuyển tiếp một ảnh JPEG** (bản đang phát triển). Trong chat riêng, chọn **Chuyển tiếp** cho một ảnh JPEG tĩnh đủ điều kiện, tối đa 5 MiB, rồi chọn một người trong danh sách bạn bè đã đồng bộ. Ứng dụng tải, xử lý và gửi lại ảnh qua luồng chuyển tiếp của Zalo. Ảnh cần có đủ định danh gốc và được xác nhận không phải tin tự xóa. Với ảnh cũ thiếu dữ liệu, ứng dụng chờ Zalo trả lại tin gốc để kiểm tra. Chưa hỗ trợ nguồn/đích nhóm, album, nhiều ảnh, ảnh gốc, E2EE hoặc ảnh kèm thuộc tính trình bày chưa hỗ trợ. Kết quả chưa rõ được giữ qua lần mở lại để chặn gửi trùng. Luồng này còn cần xác nhận trên tài khoản thực.
 - **Thu hồi ảnh và tệp** (bản đang phát triển). Bấm chuột phải vào ảnh hoặc tệp đã gửi từ ứng dụng Linux và được Zalo xác nhận, rồi chọn **Thu hồi** trong thời hạn cho phép. Với album, chọn từng ảnh cần thu hồi. Sau khi Zalo xác nhận, khung xem đóng và lượt tải đang chạy của tin đó dừng. Các bản đã tải ra máy vẫn ở thư mục lưu.
 - **Theo dõi tin mới:** lọc hội thoại **Chưa đọc** theo các tin mới nhận trên máy này. Tin gửi hiện trạng thái chuyển/đã xem khi có dữ liệu xác nhận.
 - **Thông báo Linux:** mặc định chỉ báo **Bạn có tin nhắn mới**. Bật xem trước nội dung ở **bánh răng → Thông báo**. Hội thoại ẩn hoặc đang tắt thông báo không phát cảnh báo.
@@ -197,7 +198,7 @@ Sau mỗi lần biên dịch bản mới, chạy lại trình cài đặt để 
 | Nhắn tin | Xác nhận đầy đủ gửi–nhận cá nhân/nhóm với tài khoản thực, kết nối lại và vận hành lâu dài |
 | Đồng bộ | Lịch sử chat cá nhân, lịch sử ngoài phần văn bản nhóm được hỗ trợ, thành viên nhóm lớn và cộng đồng, xác nhận tải ảnh đại diện trên tài khoản thực |
 | Nội dung | Gửi ảnh gốc ngoài phạm vi JPEG hiện tại, tin thoại mã hóa, tiếp tục lượt tải dở và các mẫu thẻ OA còn lại |
-| Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp ảnh/tệp, thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
+| Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp tệp và ảnh ngoài phạm vi JPEG chat riêng hiện tại (nhóm, album, nhiều ảnh), thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
 | Quản lý nhóm | Ảnh đại diện khi tạo nhóm, nhóm lớn/cộng đồng, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
 | Bình chọn và tìm kiếm | Xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
 | Tích hợp Linux | Khay hệ thống, thông báo sau khi thoát hẳn, chụp màn hình và kiểm tra trên nhiều môi trường desktop |
@@ -224,7 +225,7 @@ PIN và giá trị băm dùng để xác minh PIN chỉ được giữ trong b�
 
 Quá trình nâng cấp cấu trúc cơ sở dữ liệu SQLite giữ lại dữ liệu cũ được hỗ trợ. Tệp thực thi cũ có thể không đọc được cấu trúc dữ liệu mới; thay tệp thực thi không đồng nghĩa với hạ phiên bản cơ sở dữ liệu. Ứng dụng chưa tự nhập lịch sử từ ứng dụng desktop đang có.
 
-Bản mã nguồn đang phát triển dùng schema 32 để giữ các lượt tạo nhóm chưa rõ kết quả. Khi hồ sơ đã nâng cấp, tệp thực thi dùng schema cũ sẽ từ chối mở hồ sơ đó.
+Bản mã nguồn đang phát triển dùng schema 33, bổ sung dữ liệu xác minh ảnh nguồn và trạng thái chuyển tiếp, đồng thời giữ lịch sử và các lượt tạo nhóm đang chờ. Khi hồ sơ đã nâng cấp, tệp thực thi dùng schema cũ sẽ từ chối mở hồ sơ đó.
 
 ### Chẩn đoán lỗi
 

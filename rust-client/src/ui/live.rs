@@ -317,6 +317,7 @@ impl LiveState {
                 self.sticker_send.worker_closed();
                 self.reactions.worker_closed();
                 self.forwarding.worker_closed();
+                self.uploads.photo_forward_blocked = false;
                 self.recall.worker_closed();
                 self.delete_for_me.interrupted();
                 self.groups.worker_closed();
@@ -353,6 +354,7 @@ impl LiveState {
         self.sticker_send.worker_closed();
         self.reactions.worker_closed();
         self.forwarding.worker_closed();
+        self.uploads.photo_forward_blocked = false;
         self.recall.worker_closed();
         self.delete_for_me.worker_closed();
         self.groups.worker_closed();
@@ -806,6 +808,7 @@ impl NativeApp {
             .scope(Some((account_id.clone(), Some(state.login.generation()))));
         state.attention.observe(&event, &self.model);
         state.forwarding.observe(&event);
+        state.uploads.photo_forward_blocked = state.forwarding.active_photo();
         state.recall.observe(&event);
         state.delete_for_me.observe(&event);
         if let LiveEvent::Recalled {
@@ -873,6 +876,7 @@ impl NativeApp {
             state.sticker_send.worker_closed();
             state.reactions.worker_closed();
             state.forwarding.worker_closed();
+            state.uploads.photo_forward_blocked = false;
             state.recall.worker_closed();
             state.delete_for_me.worker_closed();
             state.groups.worker_closed();
@@ -3336,6 +3340,22 @@ pub(in crate::ui) mod tests {
                 if let Some(scene) = forward_scene.as_deref() {
                     app.model.messages[0].id = "901".into();
                     app.model.messages[0].source_client_id = Some("900".into());
+                    if scene.starts_with("photo-") {
+                        let message = &mut app.model.messages[0];
+                        message.media = Some(crate::domain::MediaDescriptor::Photo(crate::domain::PhotoDescriptor {
+                            title: "Ảnh minh họa tổng hợp".into(),
+                            caption: "Bản thiết kế giao diện để trao đổi với nhóm, giữ nguyên bản nháp đang soạn".into(),
+                            thumbnail_url: Some("https://photo-talk.zadn.vn/fixture.jpg".into()),
+                            original_url: Some("https://photo-talk.zadn.vn/fixture.jpg".into()),
+                            width: Some(128), height: Some(96), album: None,
+                        }));
+                        message.text = "Ảnh minh họa tổng hợp".into();
+                        message.reply_blocked = true;
+                        assert!(message.photo_forward_candidate());
+                        let key = crate::app::media::MediaKey { account_id: message.account_id.clone(), thread_id: message.thread_id.clone(), message_id: message.id.clone(), url: "https://photo-talk.zadn.vn/fixture.jpg".into() };
+                        let pixels = (0..128 * 96).flat_map(|index| if (index / 128 / 16 + index % 128 / 16) % 2 == 0 { [38, 112, 210, 255] } else { [208, 228, 250, 255] }).collect();
+                        app.live.as_mut().unwrap().media.seed(&cc.egui_ctx, key, app.model.generation, 128, 96, pixels);
+                    }
                     if scene == "group-source" {
                         let group = "g:70";
                         app.model.selected = Some(group.into());

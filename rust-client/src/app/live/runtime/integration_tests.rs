@@ -26,6 +26,7 @@ enum Reply {
     FileUpload(u8),
     FileBatch(u8),
     PhotoUpload(u8),
+    PhotoForward(u8),
     VoiceSend(voice_send_tests::ReplyKind),
     Normal,
     #[cfg(feature = "signal-crypto")]
@@ -84,6 +85,7 @@ enum Reply {
 struct State {
     file: file_fixture::FileState,
     photo: file_fixture::FileState,
+    photo_forward: photo_forward_tests::ForwardState,
     requests: Mutex<Vec<(String, String)>>,
     sni: Mutex<Vec<String>>,
     closed: AtomicUsize,
@@ -197,6 +199,7 @@ impl Fixture {
             .tls_built_in_root_certs(false)
             .add_root_certificate(reqwest::Certificate::from_der(&material().root).unwrap())
             .resolve("wpa.zaloapp.com", self.addr)
+            .resolve("synthetic.zdn.vn", self.addr)
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(3))
     }
@@ -615,8 +618,16 @@ fn serve(
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.trim().to_owned())
     };
-    assert_eq!(field("host").as_deref(), Some("wpa.zaloapp.com"));
-    assert_eq!(field("cookie").as_deref(), Some("zpw_sek=synthetic"));
+    if matches!(reply, Reply::PhotoForward(_)) && path == "/source.jpg" {
+        assert_eq!(field("host").as_deref(), Some("synthetic.zdn.vn"));
+        assert!(headers.starts_with("GET /source.jpg "));
+        assert!(field("cookie").is_none());
+        assert!(field("authorization").is_none());
+        assert!(field("sec-websocket-key").is_none());
+    } else {
+        assert_eq!(field("host").as_deref(), Some("wpa.zaloapp.com"));
+        assert_eq!(field("cookie").as_deref(), Some("zpw_sek=synthetic"));
+    }
     if let Some(key) = field("sec-websocket-key") {
         let capture: Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/messaging/electron_headers.json"
@@ -688,7 +699,7 @@ fn serve(
             file_fixture::socket(ws, state, mode, false);
             return;
         }
-        if let Reply::PhotoUpload(mode) = reply {
+        if let Reply::PhotoUpload(mode) | Reply::PhotoForward(mode) = reply {
             file_fixture::socket(ws, state, mode, true);
             return;
         }
@@ -1199,6 +1210,14 @@ fn serve(
             return;
         }
     }
+    if let Reply::PhotoForward(mode) = reply {
+        if photo_forward_tests::respond(&mut stream, &state, mode, &path, &headers, &body) {
+            return;
+        }
+        if file_fixture::http(&mut stream, &state, mode, &path, &headers, &body, true) {
+            return;
+        }
+    }
     if let Reply::PhotoUpload(mode) = reply {
         if file_fixture::http(&mut stream, &state, mode, &path, &headers, &body, true) {
             return;
@@ -1354,7 +1373,10 @@ fn serve(
                 } else if matches!(reply, Reply::Privacy)
                     || (matches!(
                         reply,
-                        Reply::FileUpload(_) | Reply::FileBatch(_) | Reply::PhotoUpload(_)
+                        Reply::FileUpload(_)
+                            | Reply::FileBatch(_)
+                            | Reply::PhotoUpload(_)
+                            | Reply::PhotoForward(_)
                     ) && state.privacy_policy.load(Ordering::SeqCst) != 0)
                 {
                     match state.privacy_policy.load(Ordering::SeqCst) {
@@ -6471,6 +6493,7 @@ mod group_poll_tests;
 mod group_recall_tests;
 mod media_recall_tests;
 mod mention_tests;
+mod photo_forward_tests;
 mod photo_upload_tests;
 mod reaction_replay_tests;
 mod sticker_send_tests;

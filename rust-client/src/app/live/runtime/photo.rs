@@ -371,6 +371,66 @@ fn flatten_black(image: image::DynamicImage) -> image::RgbImage {
     }
     image::RgbImage::from_raw(width, height, rgb).expect("bounded RGB dimensions")
 }
+pub(super) async fn prepare_forward(
+    profile: Arc<Profile>,
+    account: String,
+    thread: String,
+    bytes: Vec<u8>,
+    cancel: Arc<AtomicBool>,
+    limits: crate::protocol::bootstrap::PhotoLimits,
+) -> Result<PreparedPhoto> {
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_PHOTO_FORWARD_BYTES
+            && image::guess_format(&bytes)? == ImageFormat::Jpeg,
+        "Only bounded static JPEG forwarding is supported"
+    );
+    while PROCESSING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        anyhow::ensure!(!cancel.load(Ordering::Acquire), "Photo forward cancelled");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let permit = ProcessingPermit;
+    tokio::task::spawn_blocking(move || -> Result<PreparedPhoto> {
+        let _permit = permit;
+        let path = profile.paths.cache_dir.join(format!(
+            ".photo-forward-{}.jpg",
+            crate::domain::local_message_id()?
+        ));
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&path)?;
+        let cleanup = Remove(path.clone());
+        file.write_all(&bytes)?;
+        drop(file);
+        drop(bytes);
+        let attachment = Attachment::inspect(&path)?;
+        let result = prepare(
+            &profile,
+            &account,
+            &thread,
+            0,
+            &attachment,
+            &cancel,
+            (limits, PhotoResolution::Hd),
+        )
+        .map_err(|_| anyhow::anyhow!("Photo forward preparation failed"));
+        drop(cleanup);
+        result
+    })
+    .await?
+}
+
 fn prepare(
     profile: &Profile,
     account: &str,

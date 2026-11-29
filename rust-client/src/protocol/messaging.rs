@@ -1188,6 +1188,34 @@ fn incoming_with_reason(
             ) {
                 message.reply_blocked = true;
             }
+            let forward = if message_type == "chat.photo" {
+                let eligible = v
+                    .get("ttl")
+                    .is_some_and(|v| message_ttl(Some(v)) == Some(0))
+                    && legacy
+                    && !list_silent
+                    && message.quote.is_none()
+                    && reference.is_none()
+                    && !has_mentions
+                    && v.get("properties").is_none_or(|v| v.is_null())
+                    && v.get("previewThumb").is_none_or(|v| v.is_null())
+                    && media.is_some();
+                let photo_client = client_id.clone().filter(|_| eligible);
+                if eligible {
+                    message.source_client_id = photo_client.clone();
+                }
+                Some(super::forward::ForwardMarker::PhotoSource {
+                    client_id: photo_client,
+                    eligible: v.get("ttl").map(|_| eligible),
+                    forwarded: forward.is_some(),
+                    reference: match forward {
+                        Some(super::forward::ForwardMarker::Parsed(reference)) => Some(reference),
+                        _ => None,
+                    },
+                })
+            } else {
+                forward
+            };
             result.messages.push(Incoming {
                 forward,
                 receipt,

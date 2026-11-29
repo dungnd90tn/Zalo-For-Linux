@@ -102,6 +102,16 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
     if ws.send(tungstenite::Message::Binary(auth)).is_err() {
         return;
     }
+    if photo_forward_tests::fixture_mode(mode)
+        && !send(
+            &mut ws,
+            501,
+            0,
+            photo_forward_tests::source_page(&state, mode),
+        )
+    {
+        return;
+    }
     ws.get_mut()
         .sock
         .set_read_timeout(Some(Duration::from_millis(20)))
@@ -109,6 +119,13 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut album_recall_sent = false;
     while std::time::Instant::now() < deadline {
+        if photo_forward_tests::fixture_mode(mode) {
+            if let Some(page) = photo_forward_tests::socket_page(&state, mode) {
+                if !send(&mut ws, 501, 0, page) {
+                    break;
+                }
+            }
+        }
         if transfer.control_pending.swap(false, Ordering::SeqCst) {
             let mut controls = json!({"error_code":0,"data":{"controls":[{"controlId":"1","content":{"act_type":"other_control","data":{}}},{"controlId":"2","content":{"act_type":"file_done","fileId":"wrong-file","data":{"url":"https://files.example.test/wrong"}}},{"controlId":"3","content":{"act_type":"file_done","fileId":"987","data":"{\"url\":\"https://files.example.test/uploaded\"}"}}]}});
             if !photo && file_batch_mode(mode) {
@@ -120,7 +137,10 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
             if photo {
                 let uploads = transfer.uploads.lock().unwrap();
                 let (parameters, _) = uploads.last().unwrap();
-                let size = &parameters["totalSize"];
+                let size = photo_forward_tests::declared_photo_size(
+                    mode,
+                    parameters["totalSize"].as_u64().unwrap(),
+                );
                 let id = if album_mode(mode) {
                     album_photo_id(parameters)
                 } else {
@@ -231,6 +251,15 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
                         let mut page = json!({"err":0,"hasMore":false,"uids":[],"threads":[],"waitUids":[],"pendingUids":[]});
                         if state.eligibility_mode.load(Ordering::SeqCst) == 21 {
                             page["uids"] = json!(["22"]);
+                        } else if photo_forward_tests::fixture_mode(mode)
+                            && state.eligibility_mode.load(Ordering::SeqCst) == 22
+                        {
+                            page["uids"] = json!(["33"]);
+                        }
+                        if let Some(override_page) =
+                            photo_forward_tests::eligibility_page(mode, &data["data"])
+                        {
+                            page = override_page;
                         }
                         if !send(
                             &mut ws,
@@ -378,6 +407,12 @@ pub(super) fn http(
         .into_owned();
     let parameters: Value = serde_json::from_slice(&cipher.decrypt(&encoded).unwrap()).unwrap();
     if upload {
+        if photo_forward_tests::fixture_mode(mode) {
+            assert!(headers.to_ascii_lowercase().contains(&format!(
+                "user-agent: {}",
+                crate::protocol::client::PC_LINUX_USER_AGENT.to_ascii_lowercase()
+            )));
+        }
         let content_type = headers
             .lines()
             .find_map(|line| {

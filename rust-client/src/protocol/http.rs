@@ -773,7 +773,7 @@ pub(crate) mod tls_tests {
             fs::write(
                 scratch.0.join("leaf.ext"),
                 concat!(
-                    "subjectAltName=DNS:wpa.zaloapp.com,DNS:qr-id.zaloapp.com\n",
+                    "subjectAltName=DNS:wpa.zaloapp.com,DNS:qr-id.zaloapp.com,DNS:synthetic.zdn.vn\n",
                     "basicConstraints=critical,CA:FALSE\n",
                     "keyUsage=critical,digitalSignature\n",
                     "extendedKeyUsage=serverAuth\n"

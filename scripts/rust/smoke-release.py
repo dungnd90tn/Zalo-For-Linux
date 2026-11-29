@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 def require(condition, message):
     if not condition:
@@ -63,6 +63,17 @@ def main():
             originals = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
         require((count, accounts, threads) == (19, 1, 6), "repeated demo startup changed seeded message identity/count")
         require(len(originals) == 3, "legacy demo messages disappeared")
+        with sqlite3.connect(data / "messages.sqlite3") as conn:
+            conn.executescript("DROP TABLE photo_forward_outbox; DROP TABLE photo_forward_sources; PRAGMA user_version=32;")
+            conn.execute("INSERT INTO group_creation_guards VALUES ('11',zeroblob(32),zeroblob(32))")
+        require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 32 upgrade lost demo history")
+        with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
+            require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 32")
+            require(conn.execute("SELECT count(*) FROM photo_forward_outbox").fetchone()[0] == 0, "schema upgrade created an unintended photo forward")
+            require(conn.execute("SELECT count(*) FROM photo_forward_sources").fetchone()[0] == 0, "schema upgrade invented photo forwarding eligibility")
+            require(conn.execute("SELECT * FROM group_creation_guards").fetchall() == [("11", bytes(32), bytes(32))], "schema upgrade changed existing group creation guards")
+            preserved = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
+        require(preserved == originals, "photo forwarding upgrade changed existing message contents")
         with sqlite3.connect(data / "messages.sqlite3") as conn:
             conn.executescript("DROP TABLE group_creation_guards; PRAGMA user_version=31;")
             conn.execute("INSERT INTO poll_option_guards VALUES ('11','g:21',9,zeroblob(32))")

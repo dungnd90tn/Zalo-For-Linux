@@ -240,6 +240,25 @@ pub struct Message {
 }
 
 impl Message {
+    /// Presentation candidate only; the SQLite owner verifies immutable source
+    /// proof and current permissions. This does not enable replying to media.
+    pub fn photo_forward_candidate(&self) -> bool {
+        self.thread_id.strip_prefix("d:").is_some_and(|peer| {
+            reply::valid_source_id(peer)
+                && peer != self.account_id
+                && (self.sender == peer || self.sender == self.account_id)
+        }) && reply::valid_source_id(&self.account_id)
+            && reply::valid_source_id(&self.id)
+            && self
+                .source_client_id
+                .as_deref()
+                .is_some_and(reply::valid_source_id)
+            && !self.recalled
+            && self.expires_at_ms.is_none()
+            && self.quote.is_none()
+            && matches!(&self.media, Some(MediaDescriptor::Photo(photo)) if photo.original_url.as_deref().is_some_and(|url| url.starts_with("https://") || url.starts_with("http://")) && photo.album.is_none())
+    }
+
     pub fn is_recalled(&self) -> bool {
         self.recalled
     }

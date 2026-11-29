@@ -299,7 +299,8 @@ mod live {
         if prior.materialized
             || prior.actor != message.sender
             || prior.source_client.as_deref() != Some(client)
-            || owned_media(conn, message)?.is_none()
+            || (owned_media(conn, message)?.is_none()
+                && !super::super::photo_forward::recall_source(conn, message, Some(client))?)
         {
             return Ok(None);
         }
@@ -579,6 +580,7 @@ mod live {
         let mut previous = tombstone(conn, account, thread, id)?;
         let mut original = original(conn, account, thread, id)?;
         let mut media = None;
+        let mut incoming_photo = false;
         if group
             && original.is_none()
             && (client.is_none()
@@ -591,10 +593,25 @@ mod live {
                 return Ok(None);
             }
             media = owned_media(conn, message)?;
+            incoming_photo = super::super::photo_forward::recall_source(conn, message, client)?;
             if media.is_none()
+                && !incoming_photo
                 && previous.as_ref().is_none_or(|prior| !prior.materialized)
                 && message_media::exists(conn, message)?
             {
+                // A photo preview may arrive without the positive source proof
+                // needed to bind this notice's client ID. Retain only a pending
+                // notice; an authenticated eligible replay must match it before
+                // any redaction, and unsupported media are never promoted.
+                if !group
+                    && actor != account
+                    && client.is_some()
+                    && message_media::load(conn, account, thread, id)?
+                        .is_some_and(|raw| raw.kind() == MediaKind::Photo)
+                {
+                    conn.execute("INSERT INTO recall_tombstones VALUES(?1,?2,?3,?4,?5,?6,unixepoch('now')*1000,0) ON CONFLICT(account_id,thread_id,message_id) DO NOTHING",params![account,thread,id,actor,client,time])?;
+                    bound_pending(conn, account)?;
+                }
                 return Ok(None);
             }
             if group
@@ -620,7 +637,7 @@ mod live {
             // replace it. Never change an already materialized tombstone.
             let bound_original = match &original {
                 Some(_) if group => previous.as_ref().is_some_and(|prior| !prior.materialized),
-                Some(message) => media.is_some() || ordinary(conn, message)?,
+                Some(message) => media.is_some() || incoming_photo || ordinary(conn, message)?,
                 None => false,
             };
             if !bound_original {
@@ -633,7 +650,12 @@ mod live {
             previous = None;
         }
         if let Some(message) = &original {
-            if !group && previous.is_none() && media.is_none() && !ordinary(conn, message)? {
+            if !group
+                && previous.is_none()
+                && media.is_none()
+                && !incoming_photo
+                && !ordinary(conn, message)?
+            {
                 return Ok(None);
             }
         }
@@ -661,6 +683,9 @@ mod live {
         if let Some(message) = &mut original {
             if let Some(kind) = media {
                 scrub_owned_media(conn, message, kind)?;
+            } else if incoming_photo {
+                conn.execute("DELETE FROM message_media WHERE account_id=?1 AND thread_id=?2 AND message_id=?3",params![account,thread,id])?;
+                conn.execute("UPDATE photo_forward_sources SET eligible=0 WHERE account_id=?1 AND thread_id=?2 AND message_id=?3",params![account,thread,id])?;
             }
             conn.execute(
                 "UPDATE messages SET body=?5 WHERE account_id=?1 AND thread_id=?2 AND message_id=?3 AND sender=?4",
@@ -1006,6 +1031,174 @@ mod tests {
             ReceiveContext::OfflineSync,
             notices,
         )
+    }
+
+    fn incoming_photo(proof: Option<bool>) -> (ReceivedReply, Option<ForwardMarker>) {
+        let raw=MediaMessageContent::new(MediaKind::Photo,&json!({"title":"","href":"https://synthetic.zdn.vn/source.jpg","thumb":"https://synthetic.zdn.vn/thumb.jpg","params":{"width":60,"height":40}})).unwrap();
+        let mut source = message("d:22", "910", "22", MediaKind::Photo.legacy_placeholder());
+        source.reply_blocked = true;
+        source.source_client_id = (proof == Some(true)).then(|| "101".into());
+        source.media = Some(raw.descriptor().clone());
+        (
+            (source, Some("101".into()), None, Some(raw), None),
+            Some(ForwardMarker::PhotoSource {
+                client_id: (proof == Some(true)).then(|| "101".into()),
+                eligible: proof,
+                forwarded: false,
+                reference: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn verified_incoming_photo_recall_requires_exact_author_client_and_survives_replay() {
+        let mut store = MessageStore::in_memory().unwrap();
+        store.replace_live_privacy("11", &[], None).unwrap();
+        let source = incoming_photo(Some(true));
+        receive(&mut store, std::slice::from_ref(&source), &[], None).unwrap();
+        assert!(store.photo_forward_source("11", "d:22", "910").is_ok());
+        for (actor, client) in [("33", Some("101")), ("22", Some("999")), ("22", None)] {
+            let mut wrong = notice("910", actor);
+            wrong.client_id = client.map(str::to_owned);
+            receive(&mut store, &[], &[wrong], None).unwrap();
+            assert!(store.photo_forward_source("11", "d:22", "910").is_ok());
+        }
+        // Revocation must persist even while a formerly visible source is hidden.
+        store
+            .replace_live_privacy("11", &["d:22".into()], None)
+            .unwrap();
+        let mut matching = notice("910", "22");
+        matching.client_id = Some("101".into());
+        receive(&mut store, &[], &[matching], None).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .query_row(
+                    "SELECT body FROM messages WHERE message_id='910'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            RECALLED_TEXT
+        );
+        assert_eq!(
+            store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM message_media WHERE message_id='910'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .conn
+                .query_row(
+                    "SELECT eligible FROM photo_forward_sources WHERE message_id='910'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        store.replace_live_privacy("11", &[], None).unwrap();
+        receive(&mut store, &[source], &[], None).unwrap();
+        assert!(store
+            .refresh_messages("11", "d:22", &["910".into()])
+            .unwrap()[0]
+            .is_recalled());
+        assert!(store.photo_forward_source("11", "d:22", "910").is_err());
+        assert_eq!(
+            store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM message_media WHERE message_id='910'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn incoming_photo_recall_before_source_or_positive_replay_materializes_only_exact_proof() {
+        for preview_first in [false, true] {
+            let mut store = MessageStore::in_memory().unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            if preview_first {
+                receive(&mut store, &[incoming_photo(None)], &[], None).unwrap();
+            }
+            let mut matching = notice("910", "22");
+            matching.client_id = Some("101".into());
+            receive(&mut store, &[], &[matching], None).unwrap();
+            assert_eq!(
+                store
+                    .conn
+                    .query_row(
+                        "SELECT materialized FROM recall_tombstones WHERE message_id='910'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+            receive(&mut store, &[incoming_photo(Some(true))], &[], None).unwrap();
+            assert!(store
+                .refresh_messages("11", "d:22", &["910".into()])
+                .unwrap()[0]
+                .is_recalled());
+            assert_eq!(
+                store
+                    .conn
+                    .query_row(
+                        "SELECT materialized FROM recall_tombstones WHERE message_id='910'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                store
+                    .conn
+                    .query_row(
+                        "SELECT count(*) FROM message_media WHERE message_id='910'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+            assert!(store.photo_forward_source("11", "d:22", "910").is_err());
+        }
+    }
+
+    #[test]
+    fn unbound_photo_recall_cannot_poison_a_later_source_or_block_a_correct_notice() {
+        for (actor, client) in [("33", Some("101")), ("22", Some("999")), ("22", None)] {
+            let mut store = MessageStore::in_memory().unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            let mut wrong = notice("910", actor);
+            wrong.client_id = client.map(str::to_owned);
+            receive(&mut store, &[], &[wrong], None).unwrap();
+            receive(&mut store, &[incoming_photo(Some(true))], &[], None).unwrap();
+            assert!(!store
+                .refresh_messages("11", "d:22", &["910".into()])
+                .unwrap()[0]
+                .is_recalled());
+            assert!(store.photo_forward_source("11", "d:22", "910").is_ok());
+            let mut matching = notice("910", "22");
+            matching.client_id = Some("101".into());
+            receive(&mut store, &[], &[matching], None).unwrap();
+            assert!(store
+                .refresh_messages("11", "d:22", &["910".into()])
+                .unwrap()[0]
+                .is_recalled());
+            assert!(store.photo_forward_source("11", "d:22", "910").is_err());
+        }
     }
 
     #[test]

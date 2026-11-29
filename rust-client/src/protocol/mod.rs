@@ -31,6 +31,8 @@ pub mod messaging;
 pub(crate) mod original_photo;
 #[cfg(feature = "messaging")]
 pub mod photo;
+#[cfg(feature = "messaging")]
+pub(crate) mod photo_forward;
 pub mod qr;
 #[cfg(feature = "messaging")]
 pub(crate) mod reactions;

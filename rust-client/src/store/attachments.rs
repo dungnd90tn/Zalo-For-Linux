@@ -102,6 +102,7 @@ pub(super) fn upload_active(conn: &Connection, account: &str) -> Result<bool> {
         "SELECT EXISTS(
             SELECT 1 FROM attachment_outbox WHERE account_id=?1 AND state IN ('uploading','resource_ready','sending')
             UNION ALL SELECT 1 FROM photo_outbox WHERE account_id=?1 AND state IN ('uploading','resource_ready','sending')
+            UNION ALL SELECT 1 FROM photo_forward_outbox WHERE account_id=?1 AND state IN ('preparing','resource_ready','sending')
             UNION ALL SELECT 1 FROM voice_outbox WHERE account_id=?1 AND state IN ('prepared','sending')
         )",
         [account],

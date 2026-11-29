@@ -164,7 +164,18 @@ pub enum ForwardOutcome {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoForwardOutcome {
+    Accepted,
+    Rejected,
+    Unknown,
+    AcceptedLocalFailure,
+    Cancelled,
+    Unavailable,
+}
+
 pub const MAX_FORWARD_BATCH: usize = 10;
+pub const MAX_PHOTO_FORWARD_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardBatchResult {
@@ -419,6 +430,24 @@ pub enum LiveCommand {
         thread: String,
         privacy_revision: u64,
         draft: crate::domain::poll::PollDraft,
+    },
+    PhotoForwardTargets {
+        generation: u64,
+        source_thread: String,
+        source_message_id: String,
+        query: String,
+    },
+    ForwardPhoto {
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+    },
+    CancelPhotoForward {
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
     },
     Forward {
         request_id: u64,
@@ -830,6 +859,33 @@ pub enum LiveEvent {
         message: Option<Message>,
         conversation: Option<Conversation>,
     },
+    PhotoForwardTargets {
+        account_id: String,
+        generation: u64,
+        source_thread: String,
+        source_message_id: String,
+        query: String,
+        entries: Vec<crate::store::forward::ForwardTarget>,
+        failed: bool,
+    },
+    PhotoForwardProgress {
+        account_id: String,
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+        phase: FileTransferPhase,
+        uploaded: u64,
+        total: u64,
+    },
+    PhotoForwardFinished {
+        account_id: String,
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+        outcome: PhotoForwardOutcome,
+    },
     ForwardFinished {
         account_id: String,
         request_id: u64,
@@ -1144,6 +1200,9 @@ impl LiveEvent {
             | Self::PollCloseFinished { account_id, .. }
             | Self::PollCreated { account_id, .. }
             | Self::Recalled { account_id, .. }
+            | Self::PhotoForwardTargets { account_id, .. }
+            | Self::PhotoForwardProgress { account_id, .. }
+            | Self::PhotoForwardFinished { account_id, .. }
             | Self::ForwardFinished { account_id, .. }
             | Self::ForwardBatchFinished { account_id, .. }
             | Self::ForwardTargets { account_id, .. }
@@ -1543,6 +1602,39 @@ impl LiveWorker {
                     })
                     && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
                     && valid_forward_targets(target_threads, &self.account)
+            }
+            LiveCommand::PhotoForwardTargets {
+                generation,
+                source_thread,
+                source_message_id,
+                query,
+            } => {
+                *generation > 0
+                    && source_thread.starts_with("d:")
+                    && Target::from_thread(source_thread).is_ok()
+                    && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
+                    && query.chars().count() <= 128
+                    && query.len() <= 512
+                    && !query.chars().any(char::is_control)
+            }
+            LiveCommand::ForwardPhoto {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            }
+            | LiveCommand::CancelPhotoForward {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            } => {
+                *request_id > 0
+                    && source_thread.starts_with("d:")
+                    && target_thread.starts_with("d:")
+                    && Target::from_thread(source_thread).is_ok_and(|t| t.remote_id != self.account)
+                    && Target::from_thread(target_thread).is_ok_and(|t| t.remote_id != self.account)
+                    && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
             }
             LiveCommand::ForwardTargets {
                 generation,
@@ -2718,7 +2810,10 @@ impl super::Model {
                 true
             }
             // Batch progress belongs to FileBatches; canonical history arrives as FileAccepted.
-            LiveEvent::FilesTransfer { .. }
+            LiveEvent::PhotoForwardTargets { .. }
+            | LiveEvent::PhotoForwardProgress { .. }
+            | LiveEvent::PhotoForwardFinished { .. }
+            | LiveEvent::FilesTransfer { .. }
             | LiveEvent::ReactionCapability { .. }
             | LiveEvent::ReactionFinished { .. }
             | LiveEvent::ReactionState { .. }

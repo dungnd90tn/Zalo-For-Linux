@@ -52,6 +52,73 @@ pub(super) fn show(
         }
     }
 }
+/// A fixed-size, cached-only source preview for the explicit forwarding dialog.
+/// Opening the picker does not request, decode or save an image.
+pub(super) fn forward_preview(
+    ui: &mut egui::Ui,
+    message: &Message,
+    generation: u64,
+    cache: &mut MediaCache,
+) {
+    let Some(MediaDescriptor::Photo(photo)) = &message.media else {
+        return;
+    };
+    let colors = crate::theme::palette(ui.ctx());
+    let texture = cache
+        .matches_scope(&message.account_id, &message.thread_id, generation)
+        .then(|| {
+            photo
+                .thumbnail_url
+                .as_deref()
+                .or(photo.original_url.as_deref())
+        })
+        .flatten()
+        .and_then(|url| {
+            cache.texture(&MediaKey {
+                account_id: message.account_id.clone(),
+                thread_id: message.thread_id.clone(),
+                message_id: message.id.clone(),
+                url: url.into(),
+            })
+        });
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+        ui.painter().rect_filled(rect, 8.0, colors.hover);
+        if let Some(texture) = texture {
+            let size = super::visuals::fit_image(
+                texture.size_vec2(),
+                rect.size(),
+                ui.ctx().pixels_per_point(),
+            );
+            ui.painter().image(
+                texture.id(),
+                egui::Rect::from_center_size(rect.center(), size),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            super::visuals::source_icon(
+                ui,
+                rect.shrink(18.0),
+                "fa-chatbar-photo",
+                colors.text_secondary,
+            );
+        }
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Ảnh · một người nhận").strong());
+            let detail = if !photo.caption.is_empty() {
+                photo.caption.as_str()
+            } else if !photo.title.is_empty() {
+                photo.title.as_str()
+            } else {
+                "Chuyển tiếp riêng đến một người bạn"
+            };
+            ui.add(egui::Label::new(RichText::new(detail).color(colors.text_secondary)).truncate())
+                .on_hover_text(detail);
+        });
+    });
+}
+
 fn file_card(
     ui: &mut egui::Ui,
     message: &Message,

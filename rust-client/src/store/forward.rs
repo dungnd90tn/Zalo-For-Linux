@@ -315,7 +315,11 @@ mod live {
     ) -> Result<Option<ForwardMatch>> {
         let reference = match marker {
             Some(ForwardMarker::Parsed(reference)) => Some(reference),
-            Some(ForwardMarker::Unavailable | ForwardMarker::StructuredWebchat) => return Ok(None),
+            Some(
+                ForwardMarker::Unavailable
+                | ForwardMarker::StructuredWebchat
+                | ForwardMarker::PhotoSource { .. },
+            ) => return Ok(None),
             Some(ForwardMarker::Ordinary) | None => None,
         };
         if message.sender != message.account_id
@@ -436,7 +440,35 @@ mod live {
         message: &Message,
         marker: &ForwardMarker,
     ) -> Result<bool> {
+        if let ForwardMarker::PhotoSource {
+            client_id,
+            eligible,
+            forwarded,
+            reference,
+        } = marker
+        {
+            let changed = super::super::photo_forward::persist_source(
+                conn,
+                message,
+                client_id.as_deref(),
+                *eligible,
+            )?;
+            return if *forwarded {
+                persist(
+                    conn,
+                    message,
+                    &reference
+                        .clone()
+                        .map(ForwardMarker::Parsed)
+                        .unwrap_or(ForwardMarker::Unavailable),
+                )
+                .map(|forwarded| changed || forwarded)
+            } else {
+                Ok(changed)
+            };
+        }
         let (kind, reference) = match marker {
+            ForwardMarker::PhotoSource { .. } => unreachable!("photo source handled above"),
             ForwardMarker::Ordinary => {
                 if message.quote.is_some() || message.reply_reference().is_none() {
                     return Ok(false);
