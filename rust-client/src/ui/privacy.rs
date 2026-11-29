@@ -532,6 +532,8 @@ impl NativeApp {
             state.polls.clear_view();
             state.poll_create.clear();
             state.group_create.clear();
+            state.file_batches.clear();
+            state.uploads.batch_blocked = false;
             state.remote_history.clear_view();
             state.mention_picker.set_scope(None);
         }

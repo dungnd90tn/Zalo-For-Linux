@@ -18,6 +18,8 @@ use std::{
 pub(super) enum Picked {
     File(Attachment),
     #[cfg(feature = "messaging")]
+    Files(Vec<Attachment>),
+    #[cfg(feature = "messaging")]
     Album(Vec<Attachment>),
     Cancelled,
     Failed(String),
@@ -27,6 +29,8 @@ enum PickerKind {
     #[default]
     File,
     #[cfg(feature = "messaging")]
+    Files,
+    #[cfg(feature = "messaging")]
     Photo(PhotoResolution),
     #[cfg(feature = "messaging")]
     Photos(usize),
@@ -34,7 +38,14 @@ enum PickerKind {
 
 impl PickerKind {
     fn is_photo(self) -> bool {
-        self != Self::File
+        #[cfg(feature = "messaging")]
+        {
+            matches!(self, Self::Photo(_) | Self::Photos(_))
+        }
+        #[cfg(not(feature = "messaging"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "messaging")]
@@ -42,7 +53,7 @@ impl PickerKind {
         match self {
             Self::Photo(resolution) => Some(resolution),
             Self::Photos(_) => Some(PhotoResolution::Hd),
-            Self::File => None,
+            Self::File | Self::Files => None,
         }
     }
 }
@@ -74,6 +85,10 @@ impl AttachmentPicker {
         self.for_account = Some(account.into());
         self.for_auth_generation = auth_generation;
         self.kind = PickerKind::File;
+        #[cfg(feature = "messaging")]
+        if account != crate::app::DEMO_ACCOUNT {
+            self.kind = PickerKind::Files;
+        }
         self.open_dialog(ctx, thread);
     }
     #[cfg(feature = "messaging")]
@@ -166,6 +181,25 @@ impl AttachmentPicker {
         self.kind = PickerKind::File;
         self.inspect(ctx, path, thread);
     }
+    #[cfg(feature = "messaging")]
+    fn inspect_files_scoped(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        thread: Option<&str>,
+        account: &str,
+        auth: Option<u64>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        self.kind = PickerKind::Files;
+        self.for_thread = thread.map(str::to_owned);
+        self.for_account = Some(account.into());
+        self.for_auth_generation = auth;
+        self.notice = None;
+        self.spawn(ctx, move || inspect_files(paths));
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -195,15 +229,10 @@ impl AttachmentPicker {
                 resolution,
                 matches!(kind, PickerKind::Photos(_)),
             ),
+            None if kind == PickerKind::Files => multiple_dialog_args(&program, args),
             None => args,
         };
-        self.spawn(ctx, move || {
-            if kind.is_photo() {
-                run_dialog_kind(&program, &args, kind)
-            } else {
-                run_dialog(&program, &args)
-            }
-        });
+        self.spawn(ctx, move || run_dialog_kind(&program, &args, kind));
     }
     /// Inspect a path that arrived by drag-and-drop.
     pub fn inspect(&mut self, ctx: &egui::Context, path: PathBuf, thread: Option<&str>) {
@@ -243,6 +272,83 @@ impl AttachmentPicker {
                 Some(Picked::Failed("Hộp chọn tệp đã dừng đột ngột.".into()))
             }
         }
+    }
+}
+
+fn bounded_dialog_output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut stdout = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(65_537)
+        .read_to_end(&mut stdout);
+    if read.is_err() || stdout.len() > 65_536 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other("dialog output exceeds bound"));
+    }
+    Ok(std::process::Output {
+        status: child.wait()?,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+#[cfg(feature = "messaging")]
+fn multiple_dialog_args(program: &Path, mut args: Vec<OsString>) -> Vec<OsString> {
+    args.push("--multiple".into());
+    args.push(
+        if program.file_name().is_some_and(|name| name == "zenity") {
+            "--separator=\u{1f}"
+        } else {
+            "--separate-output"
+        }
+        .into(),
+    );
+    args
+}
+#[cfg(feature = "messaging")]
+fn dialog_paths(program: &Path, chosen: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let separator = if program.file_name().is_some_and(|name| name == "zenity") {
+        0x1f
+    } else {
+        b'\n'
+    };
+    if chosen.contains(&separator) && Path::new(std::ffi::OsStr::from_bytes(chosen)).is_file() {
+        return Vec::new();
+    }
+    chosen
+        .split(|byte| *byte == separator)
+        .take(crate::app::live::MAX_FILE_BATCH_FILES + 1)
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        .collect()
+}
+#[cfg(feature = "messaging")]
+fn inspect_files(paths: Vec<PathBuf>) -> Picked {
+    if paths.is_empty() || paths.len() > crate::app::live::MAX_FILE_BATCH_FILES {
+        return Picked::Failed(
+            "Chọn tối đa 10 tệp; tên có ký tự phân cách cần dùng kéo thả.".into(),
+        );
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !path.is_absolute() || files.iter().any(|file: &Attachment| file.path == path) {
+            return Picked::Failed(
+                "Danh sách tệp không hợp lệ hoặc bị trùng. Hãy chọn lại.".into(),
+            );
+        }
+        match Attachment::inspect(&path) {
+            Ok(file) => files.push(file),
+            Err(error) => return Picked::Failed(error.to_string()),
+        }
+    }
+    if files.len() == 1 {
+        Picked::File(files.pop().unwrap())
+    } else {
+        Picked::Files(files)
     }
 }
 
@@ -361,16 +467,17 @@ fn is_executable(path: &Path) -> bool {
 
 /// Run a dialog program and turn its answer into a choice. Exit status 1 is the dialogs'
 /// convention for "cancelled"; any other failure is reported, never guessed at.
+#[cfg(test)]
 fn run_dialog(program: &Path, args: &[OsString]) -> Picked {
     run_dialog_kind(program, args, PickerKind::File)
 }
 fn run_dialog_kind(program: &Path, args: &[OsString], kind: PickerKind) -> Picked {
-    let output = match Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    {
+    let output = match bounded_dialog_output(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null()),
+    ) {
         Ok(output) => output,
         Err(_) => return Picked::Failed("Không mở được hộp thoại chọn tệp.".into()),
     };
@@ -403,8 +510,11 @@ fn run_dialog_kind(program: &Path, args: &[OsString], kind: PickerKind) -> Picke
             limit,
         );
     }
-    let first = chosen.split(|byte| *byte == b'|').next().unwrap_or(chosen);
-    inspect_path_kind(Path::new(std::ffi::OsStr::from_bytes(first)), kind)
+    #[cfg(feature = "messaging")]
+    if kind == PickerKind::Files {
+        return inspect_files(dialog_paths(program, chosen));
+    }
+    inspect_path_kind(Path::new(std::ffi::OsStr::from_bytes(chosen)), kind)
 }
 
 #[cfg(feature = "messaging")]
@@ -497,9 +607,19 @@ impl NativeApp {
     }
     pub(super) fn attachment_tray_height(&self) -> f32 {
         if self.drafts.active.attachment().is_some()
-            || (self.attachments.kind == PickerKind::File
+            || (!self.attachments.kind.is_photo()
                 && (self.attachments.busy() || self.attachments.notice.is_some()))
             || self.file_upload_visible()
+            || {
+                #[cfg(feature = "messaging")]
+                {
+                    self.file_batch_visible()
+                }
+                #[cfg(not(feature = "messaging"))]
+                {
+                    false
+                }
+            }
         {
             TRAY_HEIGHT
         } else {
@@ -565,6 +685,25 @@ impl NativeApp {
                 if !accepting {
                     self.attachments.notice = Some(reason.into());
                 } else {
+                    #[cfg(feature = "messaging")]
+                    if !self.demo && dropped.len() > 1 {
+                        self.attachments.inspect_files_scoped(
+                            ctx,
+                            dropped.clone(),
+                            thread.as_deref(),
+                            &account,
+                            auth_generation,
+                        );
+                    } else {
+                        self.attachments.inspect_scoped(
+                            ctx,
+                            first.clone(),
+                            thread.as_deref(),
+                            &account,
+                            auth_generation,
+                        );
+                    }
+                    #[cfg(not(feature = "messaging"))]
                     self.attachments.inspect_scoped(
                         ctx,
                         first.clone(),
@@ -574,12 +713,30 @@ impl NativeApp {
                     );
                 }
             }
-            if !photo_drop && dropped.len() > 1 {
+            if !photo_drop && self.demo && dropped.len() > 1 {
                 self.attachments.notice =
                     Some("Mỗi lần chỉ chọn một mục; đã chọn mục đầu tiên.".into());
             }
         }
         match self.attachments.poll() {
+            #[cfg(feature = "messaging")]
+            Some(Picked::Files(files)) => {
+                let scoped = self.attachments.for_thread.as_deref()
+                    == self.model.selected.as_deref()
+                    && self.attachments.for_account.as_deref() == self.account_id()
+                    && self.attachments.for_auth_generation == self.auth_generation();
+                if scoped
+                    && accepting
+                    && self.drafts.active.attachment().is_none()
+                    && !self.photo_selected()
+                    && self.drafts.active.reply().is_none()
+                {
+                    self.accept_file_batch(files);
+                } else {
+                    self.attachments.notice =
+                        Some("Đã đổi phiên hoặc hội thoại; hãy chọn lại danh sách tệp.".into());
+                }
+            }
             #[cfg(feature = "messaging")]
             Some(Picked::Album(attachments)) => {
                 if self.attachments.photo_scope(
@@ -626,6 +783,13 @@ impl NativeApp {
 
     /// The tray: the chosen file with a remove button, a check in progress, or a problem.
     pub(super) fn attachment_tray(&mut self, ui: &mut egui::Ui, card: egui::Rect) {
+        #[cfg(feature = "messaging")]
+        if self.file_batch_tray(
+            ui,
+            egui::Rect::from_min_size(card.min, vec2(card.width(), TRAY_HEIGHT)),
+        ) {
+            return;
+        }
         let colors = crate::theme::palette(ui.ctx());
         let tray = egui::Rect::from_min_size(card.min, vec2(card.width(), TRAY_HEIGHT));
         ui.painter().line_segment(
@@ -823,6 +987,53 @@ mod tests {
 
     #[cfg(feature = "messaging")]
     #[test]
+    fn multi_file_selection_is_atomic_bounded_and_pipe_safe() {
+        let dir = temp_dir("file-batch");
+        let first = dir.join("một|tệp.txt");
+        let second = dir.join("hai.txt");
+        for path in [&first, &second] {
+            std::fs::write(path, b"synthetic").unwrap();
+        }
+        let chooser = script(
+            &dir,
+            "zenity",
+            &format!(
+                "printf '%s\\037%s\\n' '{}' '{}'",
+                first.display(),
+                second.display()
+            ),
+        );
+        assert!(
+            matches!(run_dialog_kind(&chooser, &[], PickerKind::Files), Picked::Files(files) if files[0].path == first && files[1].path == second)
+        );
+        assert!(matches!(
+            inspect_files(vec![first.clone(), dir.join("missing")]),
+            Picked::Failed(_)
+        ));
+        assert!(matches!(
+            inspect_files(vec![first.clone(), first.clone()]),
+            Picked::Failed(_)
+        ));
+        assert!(matches!(
+            inspect_files(vec![first.clone(); 11]),
+            Picked::Failed(_)
+        ));
+        let single = script(
+            &dir,
+            "single",
+            &format!("printf '%s\\n' '{}'", first.display()),
+        );
+        assert!(matches!(run_dialog(&single, &[]), Picked::File(file) if file.path == first));
+        let excessive = script(&dir, "large", "head -c 65537 /dev/zero");
+        assert!(matches!(
+            run_dialog_kind(&excessive, &[], PickerKind::Files),
+            Picked::Failed(_)
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
     fn original_chooser_is_jpeg_only_and_drops_old_page_scope() {
         let dir = temp_dir("original");
         let file = dir.join("preview.png");
@@ -932,7 +1143,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // Several answers joined by '|': only the first is used.
+        // A malformed multiple answer must never silently select only its first file.
         let multi = script(
             &dir,
             "multi",
@@ -940,8 +1151,8 @@ mod tests {
         );
         let picked = run_dialog(&multi, &[]);
         assert!(
-            matches!(&picked, Picked::File(_)),
-            "multi-answer chooser returned {picked:?}"
+            matches!(&picked, Picked::Failed(_)),
+            "single chooser must reject an unframed answer: {picked:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1238,6 +1449,62 @@ mod flow_tests {
             .notice
             .as_deref()
             .is_some_and(|n| n.contains("hãy chọn lại tệp")));
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn multi_file_dialog_result_rejects_stale_account_auth_and_thread_without_touching_text() {
+        for changed in ["account", "auth", "thread", "matching"] {
+            let ctx = egui::Context::default();
+            let (mut app, root) = super::super::live::tests::fixture(&ctx);
+            app.model.selected = Some("d:22".into());
+            app.drafts.select("d:22").unwrap();
+            app.drafts.active.text = "Bản nháp tiếng Việt phải được giữ lại".into();
+            let account = app.account_id().unwrap().to_owned();
+            let auth = app.auth_generation();
+            let files = ["một.txt", "hai.pdf"]
+                .into_iter()
+                .map(|name| Attachment::inspect(&file(&root, name, 8)).unwrap())
+                .collect();
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Picked::Files(files)).unwrap();
+            app.attachments = AttachmentPicker {
+                kind: PickerKind::Files,
+                pending: Some(receiver),
+                for_account: Some(if changed == "account" {
+                    "another-account".into()
+                } else {
+                    account
+                }),
+                for_auth_generation: if changed == "auth" {
+                    Some(auth.unwrap().wrapping_add(1))
+                } else {
+                    auth
+                },
+                for_thread: Some(if changed == "thread" { "d:33" } else { "d:22" }.into()),
+                ..Default::default()
+            };
+            app.poll_attachments(&ctx, true, "Không thể chọn tệp");
+            assert!(!app.attachments.busy());
+            assert!(app.drafts.active.attachment().is_none());
+            assert_eq!(
+                app.drafts.active.text,
+                "Bản nháp tiếng Việt phải được giữ lại"
+            );
+            assert_eq!(app.file_batch_visible(), changed == "matching", "{changed}");
+            assert_eq!(
+                app.live.as_ref().unwrap().file_batches.is_open(),
+                changed == "matching",
+                "{changed}"
+            );
+            assert_eq!(
+                app.attachments.notice.is_some(),
+                changed != "matching",
+                "{changed}"
+            );
+            drop(app);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

@@ -107,6 +107,7 @@ impl PhotoTexture {
 impl NativeApp {
     pub(super) fn photo_can_choose(&self, resolution: PhotoResolution) -> bool {
         !self.demo
+            && !self.file_batch_visible()
             && !self.selected_group_left()
             && self
                 .model

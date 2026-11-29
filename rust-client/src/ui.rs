@@ -18,6 +18,8 @@ mod dialog;
 #[cfg(feature = "messaging")]
 mod directory;
 #[cfg(feature = "messaging")]
+mod file_batches;
+#[cfg(feature = "messaging")]
 mod file_uploads;
 #[cfg(feature = "messaging")]
 mod forward;
@@ -266,6 +268,7 @@ impl NativeApp {
                 || state.groups.is_open()
                 || state.poll_create.is_open()
                 || state.group_create.is_open()
+                || state.file_batches.is_open()
             {
                 return true;
             }
@@ -2364,6 +2367,7 @@ impl eframe::App for NativeApp {
             self.show_group_dialogs(ctx);
             self.show_poll_create(ctx);
             self.show_group_create(ctx);
+            self.show_file_batches(ctx);
             self.sync_reactions(ctx);
             self.finish_attention_frame(ctx);
         }

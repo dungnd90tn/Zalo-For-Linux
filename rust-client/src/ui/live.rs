@@ -75,6 +75,8 @@ pub(super) struct LiveState {
     #[cfg(feature = "messaging")]
     pub uploads: super::file_uploads::Uploads,
     #[cfg(feature = "messaging")]
+    pub file_batches: super::file_batches::FileBatches,
+    #[cfg(feature = "messaging")]
     pub photo_preview: super::photos::Preview,
     #[cfg(feature = "messaging")]
     pub voice: super::voice::Composer,
@@ -169,6 +171,8 @@ impl LiveState {
             mention_picker: Default::default(),
             #[cfg(feature = "messaging")]
             uploads: Default::default(),
+            #[cfg(feature = "messaging")]
+            file_batches: Default::default(),
             #[cfg(feature = "messaging")]
             photo_preview: Default::default(),
             #[cfg(feature = "messaging")]
@@ -308,6 +312,8 @@ impl LiveState {
                 self.reason.get_or_insert_with(|| error.clone());
                 self.delivery.interrupted();
                 self.uploads.worker_closed();
+                self.file_batches.worker_closed();
+                self.uploads.batch_blocked = self.file_batches.blocked();
                 self.sticker_send.worker_closed();
                 self.reactions.worker_closed();
                 self.forwarding.worker_closed();
@@ -342,6 +348,8 @@ impl LiveState {
         }
         self.delivery.interrupted();
         self.uploads.worker_closed();
+        self.file_batches.worker_closed();
+        self.uploads.batch_blocked = self.file_batches.blocked();
         self.sticker_send.worker_closed();
         self.reactions.worker_closed();
         self.forwarding.worker_closed();
@@ -621,6 +629,7 @@ impl NativeApp {
                     {
                         state.directory = Default::default();
                         state.uploads = Default::default();
+                        state.file_batches.clear();
                         state.photo_preview.clear();
                         state.stickers = Default::default();
                         state.sticker_send = Default::default();
@@ -659,6 +668,7 @@ impl NativeApp {
                         state.remote_history = Default::default();
                         state.mention_picker = Default::default();
                         state.uploads = Default::default();
+                        state.file_batches.clear();
                         state.photo_preview.clear();
                         state.directory = Default::default();
                         state.stickers = Default::default();
@@ -773,6 +783,8 @@ impl NativeApp {
             return;
         }
         // Durable settlement is independent of whether its conversation is still visible.
+        state.file_batches.observe(&event);
+        state.uploads.batch_blocked = state.file_batches.blocked();
         state.uploads.observe(&event);
         state.voice.observe(&event);
         let sticker_catalog_thread = match &event {
@@ -1239,6 +1251,7 @@ impl NativeApp {
                             state.remote_history = Default::default();
                             state.mention_picker = Default::default();
                             state.uploads = Default::default();
+                            state.file_batches.clear();
                             state.photo_preview.clear();
                             state.directory = Default::default();
                             state.stickers = Default::default();
@@ -2979,6 +2992,7 @@ pub(in crate::ui) mod tests {
         let voice_scene = std::env::var("ZALO_UI_FIXTURE_VOICE").ok();
         let media_mode = std::env::var("ZALO_UI_FIXTURE_MEDIA").ok();
         let group_create = std::env::var("ZALO_UI_FIXTURE_GROUP_CREATE").ok();
+        let file_batch = std::env::var("ZALO_UI_FIXTURE_FILE_BATCH").ok();
         let poll_create = std::env::var_os("ZALO_UI_FIXTURE_POLL_CREATE").is_some();
         let poll_details = matches!(
             media_mode.as_deref(),
@@ -2997,7 +3011,8 @@ pub(in crate::ui) mod tests {
         let recall_scene = std::env::var("ZALO_UI_FIXTURE_RECALL").ok();
         let delete_scene = std::env::var("ZALO_UI_FIXTURE_DELETE").ok();
         let group_scene = std::env::var("ZALO_UI_FIXTURE_GROUP").ok();
-        let cached = album_scene.is_some()
+        let cached = file_batch.is_some()
+            || album_scene.is_some()
             || voice_scene.is_some()
             || media_mode.is_some()
             || group_create.is_some()
@@ -3055,8 +3070,8 @@ pub(in crate::ui) mod tests {
                     .map_err(Into::into);
                 }
                 let (mut app, path) = fixture(&cc.egui_ctx);
-                *root.lock().unwrap() = Some(path);
-                if online
+                *root.lock().unwrap() = Some(path.clone());
+                if file_batch.is_some() || online
                     || album_scene.is_some()
                     || voice_scene.is_some()
                     || poll_details
@@ -3116,6 +3131,26 @@ pub(in crate::ui) mod tests {
                     app.model.messages = vec![messages[0].clone()];
                     app.drafts.select("d:22").unwrap();
                     app.drafts.active.text = "Bản nháp ngoại tuyến".into();
+                }
+                if let Some(mode) = &file_batch {
+                    let files = [
+                        "Ghi chú.txt",
+                        "Bản thiết kế giao diện với tên tiếng Việt rất dài để kiểm tra giới hạn.pdf",
+                        "Tài liệu nhóm.zip",
+                    ]
+                    .into_iter()
+                    .map(|name| {
+                        let file = path.join(name);
+                        std::fs::write(&file, [7u8; 1024]).unwrap();
+                        crate::domain::Attachment::inspect(&file).unwrap()
+                    })
+                    .collect();
+                    let state = app.live.as_mut().unwrap();
+                    let account = state.account.as_ref().unwrap().id.clone();
+                    state.file_batches.fixture(
+                        &account, state.login.generation(), "d:22", files, mode,
+                    );
+                    state.uploads.available = true;
                 }
                 if let Some(mode) = &group_create {
                     let state = app.live.as_mut().unwrap();

@@ -428,6 +428,32 @@ fn final_resource(conn: &Connection, account: &str, client: u64) -> Result<Final
 }
 
 impl MessageStore {
+    /// Check the whole explicit batch before sending its prefix. A later unresolved
+    /// member must not cause already accepted earlier files to be sent again.
+    pub fn preflight_attachment_batch(
+        &self,
+        account: &str,
+        thread: &str,
+        files: &[(String, u64)],
+    ) -> Result<()> {
+        plain_visible(self, account, thread)?;
+        ensure!((1..=10).contains(&files.len()), "Invalid file batch");
+        ensure!(
+            !upload_active(&self.conn, account)?,
+            "An upload is already active"
+        );
+        for (name, size) in files {
+            ensure!(
+                *size > 0 && *size <= MAX_ATTACHMENT_BYTES,
+                "Invalid file size"
+            );
+            let unresolved: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachment_outbox WHERE account_id=?1 AND thread_id=?2 AND file_name=?3 AND size=?4 AND state IN ('unknown','acknowledged'))",
+                params![account, thread, name, *size as i64], |row| row.get(0))?;
+            ensure!(!unresolved, "A batch member has an unresolved send");
+        }
+        Ok(())
+    }
     pub fn reserve_attachment(
         &mut self,
         account: &str,

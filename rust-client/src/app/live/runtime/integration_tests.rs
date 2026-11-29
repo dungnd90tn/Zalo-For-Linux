@@ -24,6 +24,7 @@ use std::{
 #[derive(Clone, Copy)]
 enum Reply {
     FileUpload(u8),
+    FileBatch(u8),
     PhotoUpload(u8),
     VoiceSend(voice_send_tests::ReplyKind),
     Normal,
@@ -683,7 +684,7 @@ fn serve(
                 ..Default::default()
             }),
         );
-        if let Reply::FileUpload(mode) = reply {
+        if let Reply::FileUpload(mode) | Reply::FileBatch(mode) = reply {
             file_fixture::socket(ws, state, mode, false);
             return;
         }
@@ -1193,7 +1194,7 @@ fn serve(
     assert!(length < wire::MAX_FRAME);
     let mut body = vec![0; length];
     stream.read_exact(&mut body).unwrap();
-    if let Reply::FileUpload(mode) = reply {
+    if let Reply::FileUpload(mode) | Reply::FileBatch(mode) = reply {
         if file_fixture::http(&mut stream, &state, mode, &path, &headers, &body, false) {
             return;
         }
@@ -1351,8 +1352,10 @@ fn serve(
                 if matches!(reply, Reply::GroupCreate(group_create_tests::Mode::Hidden)) {
                     json!({"pin":"81dc9bdb52d04dc20036dbd8313ed055","threads":[{"is_group":0,"thread_id":"55"}]})
                 } else if matches!(reply, Reply::Privacy)
-                    || (matches!(reply, Reply::FileUpload(_) | Reply::PhotoUpload(_))
-                        && state.privacy_policy.load(Ordering::SeqCst) != 0)
+                    || (matches!(
+                        reply,
+                        Reply::FileUpload(_) | Reply::FileBatch(_) | Reply::PhotoUpload(_)
+                    ) && state.privacy_policy.load(Ordering::SeqCst) != 0)
                 {
                     match state.privacy_policy.load(Ordering::SeqCst) {
                         0 => {
@@ -6456,6 +6459,7 @@ async fn opening_a_conversation_refreshes_names_and_avatars_at_most_every_two_mi
 }
 
 mod delete_for_me_tests;
+mod file_batch_tests;
 mod file_fixture;
 mod file_upload_tests;
 mod forward_batch_tests;

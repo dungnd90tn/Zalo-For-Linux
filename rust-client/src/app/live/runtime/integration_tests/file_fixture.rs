@@ -1,6 +1,16 @@
 //! Synthetic TLS file-service and multiplexed control witness; never connects outward.
 use super::*;
 
+pub(super) const FILE_BATCH_ACCEPT: u8 = 30;
+pub(super) const FILE_BATCH_REJECT_SECOND: u8 = 31;
+pub(super) const FILE_BATCH_LOSE_SECOND_ACK: u8 = 32;
+pub(super) const FILE_BATCH_STALL_SECOND: u8 = 33;
+fn file_batch_mode(mode: u8) -> bool {
+    (FILE_BATCH_ACCEPT..=FILE_BATCH_STALL_SECOND).contains(&mode)
+}
+fn batch_file_id(parameters: &Value) -> String {
+    format!("file-{}", parameters["clientId"].as_u64().unwrap())
+}
 pub(super) const ALBUM_ACCEPT: u8 = 20;
 pub(super) const ALBUM_REJECT_SECOND: u8 = 21;
 pub(super) const ALBUM_LOSE_SECOND_ACK: u8 = 22;
@@ -101,6 +111,12 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
     while std::time::Instant::now() < deadline {
         if transfer.control_pending.swap(false, Ordering::SeqCst) {
             let mut controls = json!({"error_code":0,"data":{"controls":[{"controlId":"1","content":{"act_type":"other_control","data":{}}},{"controlId":"2","content":{"act_type":"file_done","fileId":"wrong-file","data":{"url":"https://files.example.test/wrong"}}},{"controlId":"3","content":{"act_type":"file_done","fileId":"987","data":"{\"url\":\"https://files.example.test/uploaded\"}"}}]}});
+            if !photo && file_batch_mode(mode) {
+                let uploads = transfer.uploads.lock().unwrap();
+                let (parameters, _) = uploads.last().unwrap();
+                let id = batch_file_id(parameters);
+                controls = json!({"error_code":0,"data":{"controls":[{"content":{"act_type":"file_done","fileId":id,"data":{"url":format!("https://files.example.test/{id}")}}}]}});
+            }
             if photo {
                 let uploads = transfer.uploads.lock().unwrap();
                 let (parameters, _) = uploads.last().unwrap();
@@ -379,7 +395,9 @@ pub(super) fn http(
             parameters.clone(),
             body[start..body.len() - suffix.len()].to_vec(),
         ));
-        if mode == 7 {
+        if mode == 7
+            || (mode == FILE_BATCH_STALL_SECOND && transfer.finals.lock().unwrap().len() == 1)
+        {
             transfer.stalled.store(true, Ordering::SeqCst);
             let mut byte = [0];
             let _ = stream.read(&mut byte);
@@ -394,20 +412,22 @@ pub(super) fn http(
         }
         let finished = parameters["chunkId"] == parameters["totalChunk"];
         if finished && mode != 1 {
-            if photo && album_mode(mode) {
+            if (photo && album_mode(mode)) || (!photo && file_batch_mode(mode)) {
                 transfer.control_sent.store(false, Ordering::SeqCst);
             }
             transfer.control_pending.store(true, Ordering::SeqCst);
             wait(&transfer.control_sent);
         }
-        let photo_id = if album_mode(mode) {
+        let photo_id = if !photo && file_batch_mode(mode) {
+            batch_file_id(&parameters)
+        } else if album_mode(mode) {
             album_photo_id(&parameters)
         } else {
             "987".to_string()
         };
         response(
             stream,
-            json!({"error_code":0,"data":if finished{if photo{json!({"finished":1,"photoId":photo_id})}else{json!({"finished":1,"fileId":"987"})}}else{json!({})}}),
+            json!({"error_code":0,"data":if finished{if photo{json!({"finished":1,"photoId":photo_id})}else{json!({"finished":1,"fileId":photo_id})}}else{json!({})}}),
         );
         if finished && mode == 1 {
             transfer.control_pending.store(true, Ordering::SeqCst);
@@ -420,11 +440,15 @@ pub(super) fn http(
             finals.len()
         };
         transfer.final_started.store(true, Ordering::SeqCst);
-        if photo && album_mode(mode) {
-            if final_number == 2 && mode == ALBUM_LOSE_SECOND_ACK {
+        if (photo && album_mode(mode)) || (!photo && file_batch_mode(mode)) {
+            if final_number == 2
+                && matches!(mode, ALBUM_LOSE_SECOND_ACK | FILE_BATCH_LOSE_SECOND_ACK)
+            {
                 return true;
             }
-            let inner = if final_number == 2 && mode == ALBUM_REJECT_SECOND {
+            let inner = if final_number == 2
+                && matches!(mode, ALBUM_REJECT_SECOND | FILE_BATCH_REJECT_SECOND)
+            {
                 json!({"error_code":1234,"data":{}})
             } else {
                 json!({"error_code":0,"data":{"msgId":(900+final_number).to_string(),"ts":"1760000000001"}})

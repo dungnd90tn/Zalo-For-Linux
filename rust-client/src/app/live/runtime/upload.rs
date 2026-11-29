@@ -23,6 +23,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 struct Progress {
+    batch: Option<BatchPosition>,
     phase: FileTransferPhase,
     uploaded: u64,
     total: u64,
@@ -42,6 +43,7 @@ enum UploadInput {
 enum UploadJob {
     Single(UploadInput),
     Album(Vec<PreparedPhoto>),
+    Files(Vec<Attachment>),
     Voice(PreparedVoice),
 }
 impl UploadJob {
@@ -49,6 +51,7 @@ impl UploadJob {
         match self {
             Self::Single(input) => input.kind(),
             Self::Album(_) => TransferKind::Album,
+            Self::Files(_) => TransferKind::File,
             Self::Voice(_) => TransferKind::Voice,
         }
     }
@@ -56,6 +59,9 @@ impl UploadJob {
         match self {
             Self::Single(input) => input.size(),
             Self::Album(photos) => photos.iter().map(PreparedPhoto::size_bytes).sum(),
+            Self::Files(files) => files
+                .iter()
+                .fold(0u64, |total, file| total.saturating_add(file.size_bytes)),
             Self::Voice(recording) => recording.bytes().len() as u64,
         }
     }
@@ -80,7 +86,14 @@ impl UploadInput {
         }
     }
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct BatchPosition {
+    index: usize,
+    accepted: usize,
+}
 struct Running {
+    batch: Option<usize>,
+    emitted_batch: Option<BatchPosition>,
     kind: TransferKind,
     thread: String,
     request_id: u64,
@@ -395,9 +408,37 @@ impl Uploads {
         events: &Events,
     ) -> Result<Option<LiveCommand>> {
         match command {
+            LiveCommand::CancelFiles { thread, request_id } => {
+                if let Some(job) = &self.running {
+                    if job.batch.is_some() && job.thread == thread && job.request_id == request_id {
+                        job.cancel.store(true, Ordering::Release);
+                    }
+                }
+                Ok(None)
+            }
+            LiveCommand::SendFiles {
+                thread,
+                attachments,
+                request_id,
+                ..
+            } => {
+                self.start(
+                    thread,
+                    request_id,
+                    UploadJob::Files(attachments),
+                    profile,
+                    session,
+                    db,
+                    client,
+                    events,
+                )
+                .await?;
+                Ok(None)
+            }
             LiveCommand::CancelFile { request_id } => {
                 if let Some(job) = &self.running {
-                    if matches!(job.kind, TransferKind::File | TransferKind::Photo)
+                    if job.batch.is_none()
+                        && matches!(job.kind, TransferKind::File | TransferKind::Photo)
                         && job.request_id == request_id
                     {
                         job.cancel.store(true, Ordering::Release);
@@ -440,6 +481,7 @@ impl Uploads {
                         request_id,
                         TransferKind::Voice,
                         Progress {
+                            batch: None,
                             phase: FileTransferPhase::Failed,
                             uploaded: 0,
                             total: recording.bytes().len() as u64,
@@ -505,6 +547,7 @@ impl Uploads {
                         request_id,
                         TransferKind::Photo,
                         Progress {
+                            batch: None,
                             phase: FileTransferPhase::Failed,
                             uploaded: 0,
                             total: photo.size_bytes(),
@@ -550,6 +593,7 @@ impl Uploads {
                         request_id,
                         TransferKind::Album,
                         Progress {
+                            batch: None,
                             phase: FileTransferPhase::Failed,
                             uploaded: 0,
                             total: photos.iter().map(PreparedPhoto::size_bytes).sum(),
@@ -589,16 +633,25 @@ impl Uploads {
     ) -> Result<()> {
         let kind = input.kind();
         let total = input.size();
+        let batch = match &input {
+            UploadJob::Files(files) => Some(files.len()),
+            _ => None,
+        };
         if self.running.is_some()
+            || matches!(&input, UploadJob::Files(files) if
+                !(1..=MAX_FILE_BATCH_FILES).contains(&files.len())
+                || files.iter().any(|file| !(1..=crate::domain::MAX_DIRECT_FILE_BYTES).contains(&file.size_bytes)))
             || root_for(session, "file").is_err()
             || !permits_upload(events, &thread, kind)
         {
-            emit(
+            emit_job(
                 events,
                 &thread,
                 request_id,
                 kind,
+                &batch,
                 Progress {
+                    batch: batch.map(|_| BatchPosition::default()),
                     phase: FileTransferPhase::Failed,
                     uploaded: 0,
                     total,
@@ -610,6 +663,7 @@ impl Uploads {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let (progress_tx, progress) = watch::channel(Progress {
+            batch: batch.map(|_| BatchPosition::default()),
             phase: FileTransferPhase::Preparing,
             uploaded: 0,
             total,
@@ -631,6 +685,8 @@ impl Uploads {
             photo_cache.clone(),
         ));
         self.running = Some(Running {
+            batch,
+            emitted_batch: None,
             kind,
             thread,
             request_id,
@@ -772,17 +828,23 @@ impl Uploads {
             let _ = reply.send(result);
         }
         let progress = *job.progress.borrow_and_update();
-        if job.emitted != Some((progress.phase, progress.uploaded)) {
-            emit(
+        let position = progress.batch;
+        if intermediate_progress(job.batch, progress)
+            && (job.emitted != Some((progress.phase, progress.uploaded))
+                || position != job.emitted_batch)
+        {
+            emit_job(
                 events,
                 &job.thread,
                 job.request_id,
                 job.kind,
+                &job.batch,
                 progress,
                 None,
             )
             .await?;
             job.emitted = Some((progress.phase, progress.uploaded));
+            job.emitted_batch = position;
         }
         if job.task.is_finished() {
             let job = self.running.take().expect("finished upload");
@@ -791,6 +853,7 @@ impl Uploads {
                 accepted: Vec::new(),
                 message: Some("Tác vụ gửi đã dừng. Kiểm tra hội thoại trước khi gửi lại.".into()),
             });
+            let progress = *job.progress.borrow();
             if !outcome.accepted.is_empty() {
                 // Album members can be recalled while the later members are uploading.
                 // Publish the canonical committed rows from the runtime turn that also owns receive.
@@ -828,11 +891,12 @@ impl Uploads {
                     }
                 }
             }
-            emit(
+            emit_job(
                 events,
                 &job.thread,
                 job.request_id,
                 job.kind,
+                &job.batch,
                 Progress {
                     phase: outcome.phase,
                     ..progress
@@ -844,6 +908,65 @@ impl Uploads {
         Ok(())
     }
 }
+// Terminal batch status follows canonical FileAccepted publication in poll's
+// finish branch. A worker watch update may arrive before JoinHandle::is_finished.
+fn intermediate_progress(batch: Option<usize>, progress: Progress) -> bool {
+    batch.is_none()
+        || matches!(
+            progress.phase,
+            FileTransferPhase::Preparing
+                | FileTransferPhase::Uploading
+                | FileTransferPhase::WaitingForResource
+                | FileTransferPhase::Finalizing
+        )
+}
+async fn emit_job(
+    events: &Events,
+    thread: &str,
+    request_id: u64,
+    kind: TransferKind,
+    batch: &Option<usize>,
+    p: Progress,
+    message: Option<&str>,
+) -> Result<()> {
+    if let Some(count) = batch {
+        events
+            .emit(batch_event(
+                &events.account,
+                thread,
+                request_id,
+                *count,
+                p,
+                message,
+            ))
+            .await
+    } else {
+        emit(events, thread, request_id, kind, p, message).await
+    }
+}
+fn batch_event(
+    account: &str,
+    thread: &str,
+    request_id: u64,
+    count: usize,
+    p: Progress,
+    message: Option<&str>,
+) -> LiveEvent {
+    let position = p.batch.unwrap_or_default();
+    LiveEvent::FilesTransfer {
+        account_id: account.into(),
+        thread: thread.into(),
+        request_id,
+        phase: p.phase,
+        index: position.index,
+        count,
+        accepted: position.accepted,
+        uploaded: p.uploaded,
+        total: p.total,
+        message: message.map(str::to_owned),
+    }
+}
+
 async fn emit(
     events: &Events,
     thread: &str,
@@ -1000,6 +1123,92 @@ async fn run(
 ) -> Outcome {
     let total = input.size();
     let photos = match input {
+        UploadJob::Files(files) => {
+            let specs = files
+                .iter()
+                .map(|file| {
+                    (
+                        wire_upload::normalized_file_name(&file.name),
+                        file.size_bytes,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let account = session.account_id().to_owned();
+            let scope = thread.clone();
+            if let Err(error) = db
+                .call_with(StorageOperation::PrepareOutgoing, move |store| {
+                    store.preflight_attachment_batch(&account, &scope, &specs)
+                })
+                .await
+            {
+                let _ = diagnostic(&error, LiveStage::Storage);
+                return Outcome {
+                    phase: FileTransferPhase::Failed,
+                    accepted: Vec::new(),
+                    message: Some(
+                        "Chưa thể gửi danh sách tệp. Kiểm tra lượt gửi trước đó và quyền gửi."
+                            .into(),
+                    ),
+                };
+            }
+            let mut accepted = Vec::new();
+            let mut offset = 0;
+            for (index, file) in files.into_iter().enumerate() {
+                // Identity and bytes/phase must travel in the same watch snapshot.
+                // A queued previous-member report can never acquire this member's index.
+                progress.send_replace(Progress {
+                    batch: Some(BatchPosition {
+                        index,
+                        accepted: accepted.len(),
+                    }),
+                    phase: FileTransferPhase::Preparing,
+                    uploaded: offset,
+                    total,
+                });
+                let size = file.size_bytes;
+                let result = run_one(
+                    profile.clone(),
+                    session.clone(),
+                    db.clone(),
+                    client.clone(),
+                    thread.clone(),
+                    UploadInput::File(file),
+                    cancel.clone(),
+                    progress.clone(),
+                    requests.clone(),
+                    cache.clone(),
+                    photo_cache.clone(),
+                    None,
+                    (offset, total),
+                )
+                .await;
+                if let Some(upload) = result.accepted {
+                    accepted.push(upload.message_id);
+                    offset += size;
+                }
+                if result.phase != FileTransferPhase::Accepted {
+                    return Outcome {
+                        phase: result.phase,
+                        accepted,
+                        message: result.message.map(str::to_owned),
+                    };
+                }
+            }
+            progress.send_replace(Progress {
+                batch: Some(BatchPosition {
+                    index: accepted.len() - 1,
+                    accepted: accepted.len(),
+                }),
+                phase: FileTransferPhase::Accepted,
+                uploaded: total,
+                total,
+            });
+            return Outcome {
+                phase: FileTransferPhase::Accepted,
+                accepted,
+                message: None,
+            };
+        }
         UploadJob::Album(photos) => photos,
         UploadJob::Voice(recording) => {
             return run_voice(
@@ -1192,7 +1401,7 @@ async fn run_voice(
 
         authorize(&requests, &cancel, id, true).await?;
         anyhow::ensure!(!cancel.load(Ordering::Acquire), "Voice dispatch cancelled");
-        progress.send_replace(Progress { phase: FileTransferPhase::Finalizing, uploaded: 0, total });
+        progress.send_replace(Progress { batch: None, phase: FileTransferPhase::Finalizing, uploaded: 0, total });
         dispatched = true;
         let payload = tokio::select! {
             biased;
@@ -1325,6 +1534,7 @@ async fn run_one(
     let mut dispatched = false;
     let mut acknowledged = false;
     let kind = input.kind();
+    let batch = progress.borrow().batch;
     let report = |phase, uploaded, source_size| {
         let phase = if progress_offset + source_size < progress_total {
             FileTransferPhase::Uploading
@@ -1332,6 +1542,7 @@ async fn run_one(
             phase
         };
         progress.send_replace(Progress {
+            batch,
             phase,
             uploaded: progress_offset + uploaded,
             total: progress_total,
@@ -1598,6 +1809,90 @@ async fn upload_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_terminal_watch_waits_for_canonical_finish_publication() {
+        for phase in [
+            FileTransferPhase::Accepted,
+            FileTransferPhase::Unknown,
+            FileTransferPhase::Failed,
+            FileTransferPhase::Cancelled,
+            FileTransferPhase::AcceptedLocalFailure,
+            FileTransferPhase::Partial,
+        ] {
+            let progress = Progress {
+                batch: Some(BatchPosition {
+                    index: 1,
+                    accepted: 2,
+                }),
+                phase,
+                uploaded: 20,
+                total: 20,
+            };
+            assert!(!intermediate_progress(Some(2), progress));
+            // The original single-file/album watch behavior stays unchanged.
+            assert!(intermediate_progress(None, progress));
+        }
+        let progress = Progress {
+            batch: Some(BatchPosition {
+                index: 1,
+                accepted: 1,
+            }),
+            phase: FileTransferPhase::Preparing,
+            uploaded: 10,
+            total: 20,
+        };
+        assert!(intermediate_progress(Some(2), progress));
+    }
+
+    #[test]
+    fn queued_batch_progress_keeps_its_member_identity_across_boundary() {
+        let (tx, mut rx) = watch::channel(Progress {
+            batch: Some(BatchPosition {
+                index: 0,
+                accepted: 0,
+            }),
+            phase: FileTransferPhase::Finalizing,
+            uploaded: 10,
+            total: 20,
+        });
+        // The actor captured file one's snapshot just before the worker advanced.
+        let queued = *rx.borrow_and_update();
+        tx.send_replace(Progress {
+            batch: Some(BatchPosition {
+                index: 1,
+                accepted: 1,
+            }),
+            phase: FileTransferPhase::Preparing,
+            uploaded: 10,
+            total: 20,
+        });
+        let LiveEvent::FilesTransfer {
+            phase,
+            index,
+            accepted,
+            uploaded,
+            ..
+        } = batch_event("11", "d:22", 1, 2, queued, None)
+        else {
+            panic!("batch event")
+        };
+        assert_eq!(phase, FileTransferPhase::Finalizing);
+        assert_eq!((index, accepted, uploaded), (0, 0, 10));
+        let next = *rx.borrow_and_update();
+        let LiveEvent::FilesTransfer {
+            phase,
+            index,
+            accepted,
+            uploaded,
+            ..
+        } = batch_event("11", "d:22", 1, 2, next, None)
+        else {
+            panic!("batch event")
+        };
+        assert_eq!(phase, FileTransferPhase::Preparing);
+        assert_eq!((index, accepted, uploaded), (1, 1, 10));
+    }
+
     #[test]
     fn voice_ack_rejects_explicit_client_or_recipient_conflicts() {
         let direct = Target::from_thread("d:22").unwrap();

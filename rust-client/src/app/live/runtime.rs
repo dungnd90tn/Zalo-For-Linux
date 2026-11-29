@@ -2314,7 +2314,9 @@ async fn handle_command(
         LiveCommand::Reconnect | LiveCommand::RefreshDirectory { .. } => {
             return Ok(CommandOutcome::Continue)
         }
-        LiveCommand::SendFile { .. }
+        LiveCommand::SendFiles { .. }
+        | LiveCommand::CancelFiles { .. }
+        | LiveCommand::SendFile { .. }
         | LiveCommand::SendPhoto { .. }
         | LiveCommand::PreparePhoto { .. }
         | LiveCommand::PrepareAlbum { .. }

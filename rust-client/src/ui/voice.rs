@@ -293,6 +293,7 @@ impl NativeApp {
 
     fn voice_can_start(&self) -> bool {
         voice::recording_available()
+            && !self.file_batch_visible()
             && self.live_can_send()
             && self
                 .model

@@ -182,6 +182,7 @@ pub(super) struct Uploads {
     pub voice_available: bool,
     pub album_max_count: usize,
     pub transfer: Option<Transfer>,
+    pub batch_blocked: bool,
     dismissed: std::collections::VecDeque<(String, u64, TransferKind)>,
 }
 impl Uploads {
@@ -192,9 +193,11 @@ impl Uploads {
         }
     }
     pub fn blocked(&self) -> bool {
-        self.transfer
-            .as_ref()
-            .is_some_and(|job| job.busy() || job.review())
+        self.batch_blocked
+            || self
+                .transfer
+                .as_ref()
+                .is_some_and(|job| job.busy() || job.review())
     }
     pub fn submitted(&mut self, thread: &str, request: u64, attachment: Attachment) {
         self.transfer = Some(Transfer {
@@ -430,6 +433,7 @@ impl NativeApp {
         self.drafts.active.reply().is_none()
             && !self.has_draft_mentions()
             && !self.photo_selected()
+            && !self.file_batch_visible()
             && self.voice_tray_height() == 0.0
             && (self.demo
                 || self

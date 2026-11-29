@@ -554,6 +554,16 @@ pub enum LiveCommand {
         privacy_revision: u64,
         request_id: u64,
     },
+    SendFiles {
+        generation: u64,
+        thread: String,
+        attachments: Vec<crate::domain::Attachment>,
+        request_id: u64,
+    },
+    CancelFiles {
+        thread: String,
+        request_id: u64,
+    },
     SendFile {
         generation: u64,
         thread: String,
@@ -612,6 +622,8 @@ pub enum LiveCommand {
     },
     Shutdown,
 }
+pub const MAX_FILE_BATCH_FILES: usize = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferKind {
     File,
@@ -917,6 +929,19 @@ pub enum LiveEvent {
         account_id: String,
         available: bool,
     },
+    FilesTransfer {
+        account_id: String,
+        thread: String,
+        request_id: u64,
+        phase: FileTransferPhase,
+        /// Zero-based current member. The accepted members form an ordered prefix.
+        index: usize,
+        count: usize,
+        accepted: usize,
+        uploaded: u64,
+        total: u64,
+        message: Option<String>,
+    },
     FileTransfer {
         kind: TransferKind,
         account_id: String,
@@ -1136,6 +1161,7 @@ impl LiveEvent {
             | Self::AlbumPrepared { account_id, .. }
             | Self::FileCapability { account_id, .. }
             | Self::VoiceCapability { account_id, .. }
+            | Self::FilesTransfer { account_id, .. }
             | Self::FileTransfer { account_id, .. }
             | Self::FileAccepted { account_id, .. }
             | Self::Avatars { account_id, .. }
@@ -1706,6 +1732,19 @@ impl LiveWorker {
                         target.kind == ThreadKind::Group || target.remote_id != self.account
                     })
             }
+            LiveCommand::SendFiles {
+                thread,
+                attachments,
+                request_id,
+                ..
+            } => {
+                Target::from_thread(thread).is_ok()
+                    && *request_id != 0
+                    && (1..=MAX_FILE_BATCH_FILES).contains(&attachments.len())
+                    && attachments
+                        .iter()
+                        .all(|a| (1..=crate::domain::MAX_DIRECT_FILE_BYTES).contains(&a.size_bytes))
+            }
             LiveCommand::SendFile {
                 thread,
                 attachment,
@@ -1736,7 +1775,8 @@ impl LiveWorker {
                         }
             }
             LiveCommand::CancelPhotoPreparation { request_id } => *request_id != 0,
-            LiveCommand::CancelAlbum { thread, request_id }
+            LiveCommand::CancelFiles { thread, request_id }
+            | LiveCommand::CancelAlbum { thread, request_id }
             | LiveCommand::CancelAlbumPreparation { thread, request_id }
             | LiveCommand::CancelVoice { thread, request_id } => {
                 Target::from_thread(thread).is_ok() && *request_id != 0
@@ -2677,7 +2717,9 @@ impl super::Model {
                 }
                 true
             }
-            LiveEvent::ReactionCapability { .. }
+            // Batch progress belongs to FileBatches; canonical history arrives as FileAccepted.
+            LiveEvent::FilesTransfer { .. }
+            | LiveEvent::ReactionCapability { .. }
             | LiveEvent::ReactionFinished { .. }
             | LiveEvent::ReactionState { .. }
             | LiveEvent::ReactionsChanged { .. }

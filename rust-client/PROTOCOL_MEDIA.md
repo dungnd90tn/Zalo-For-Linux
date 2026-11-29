@@ -180,6 +180,52 @@ Matching own file echoes reconcile by typed metadata, never by placeholder text.
 The additive migration preserves schema-ten quotes and existing history/E2EE
 records; older binaries refuse schema eleven and no downgrade is provided.
 
+## Multiple-file sending
+
+An initial selection of 2–10 ordinary files opens an ordered review list; each
+file is at most 100 MiB. Internal `SendFiles` also accepts one remaining item.
+The RAM queue retains metadata, not all contents. Each file uses the existing
+single-file snapshot, chunks, client ID, typed ACK and attachment ledger. Files
+are sent sequentially, and any non-`Accepted` result stops the tail. Source
+identity changes refuse that file before upload; account/privacy checks and
+thread/request-bound cancellation still apply.
+
+A whole-list preflight blocks unresolved matching normalized filename/size pairs
+before any prefix is sent. This is conservative and can reject different bytes
+with the same name and size. Known accepted members and uncertain members are
+excluded from the UI's explicit remaining-file action. No persistent batch queue,
+new schema or automatic restart/resume is added. Restart retains existing per-file
+receipt recovery and unresolved-send guards; explicit future selection of an
+accepted file remains possible. See [file batching](PROTOCOL_FILES.md#sequential-multiple-file-sending)
+for limits, progress ordering and the current test-execution boundary.
+
+## Photo forwarding (pending)
+
+Forwarding stored media is not implemented by the new file-selection queue.
+The original shared worker
+`default-login-main-startup-shared-worker-znotification.9e3e92e88644da772301.js`
+uses the FILE service `/api/message/forward` or `/api/group/forward` for single
+forwarding (lines 400085–400113). `transformForwardMessage` serializes a distinct
+`msgType`, `msgInfo`, source/reference metadata and target (400063–400084).
+Its multi-forward text/sticker/link enum is separate (385599–385645); the native
+text `mforward` contract must not be extended by assuming its numeric types also
+represent photos.
+
+The original photo branch uses stored URL/size metadata only when `disable_clone`
+is enabled (385310–385355). Otherwise ordinary photos enter the media forwarding
+handler; another controller explicitly records `forwardType: "reupload"`
+(141865–141884). These branches are not evidence that sending a photo URL alone
+is universally supported.
+
+The staged work remains: (1) map source eligibility, clone/renew versus reupload
+requirements and exact source/reference fields; (2) implement one bounded ordinary
+photo transfer with account/recipient binding and a typed durable receipt;
+(3) exercise TLS/WSS acceptance, refusal, uncertain delivery, restart/replay and
+privacy/cancellation before exposing the action; (4) separately assess arbitrary
+file and encrypted-media forwarding. Preserve the canonical source media, and
+keep unsupported forwarding disabled. Production compatibility still needs
+separate explicit acceptance.
+
 ## Ordinary single-photo HD sending
 
 The worker reads authenticated feature settings from the source-supported
