@@ -30,3 +30,11 @@ Ba hạng mục đầu đã có trong bản thử `2.0.5-2` và qua kiểm thử
 - Đã thêm **Nhắc tất cả · @All** từ bộ chọn nhắc tên. Cần đối chiếu hiển thị và thông báo trên thiết bị thứ hai với tài khoản thử, gồm cả nhóm vượt giới hạn được phép.
 
 Nhánh `v2.0.6` đã có nhắc tên và ghim tin văn bản trong nhóm thường, chuyển tiếp tin văn bản cá nhân đến tối đa 10 bạn bè, thu hồi tin văn bản của mình trong nhóm thường, duyệt bộ sticker khi phiên trả danh mục trực tiếp, tải từng trang tin văn bản cũ trong nhóm đủ điều kiện và gửi ảnh gốc JPEG trong chat riêng hoặc nhóm khi tài khoản có quyền Zalo Cloud. Nhánh này cũng gửi album từ 2 đến 6 ảnh HD và hiển thị các ảnh thuộc album trong khung chat. Cần xác nhận các luồng này trên tài khoản thử. Nhánh này cũng hỗ trợ thu, nghe lại và gửi tin thoại thường. Cần thử micro, loa và nhận tin thoại trên điện thoại trước khi chốt bản phát hành. Đã thêm xóa một tin văn bản ở phía mình, có xác nhận phạm vi và giữ dấu xóa khi tải lại lịch sử. Đã nối chiều nhận thao tác xóa tin văn bản từ thiết bị khác. Cần kiểm tra cả hai chiều trên tài khoản thử.
+
+
+## Tiến độ migrate sau 2.0.6
+
+- Đã triển khai tạo bình chọn, thời hạn tùy chọn, thêm phương án, đổi/rút phiếu, đóng và yêu cầu ghim khi tạo. Các thao tác cần xác nhận trên tài khoản thật.
+- Đã thêm xem ảnh gốc trong ứng dụng ở chế độ vừa khung/100%, có giới hạn kích thước và hủy tải.
+- Đã triển khai tạo nhóm thường từ 2–10 bạn bè trong danh bạ đã đồng bộ. Cần thử tạo đầy đủ/một phần, cập nhật danh bạ và mở nhóm trên Linux cùng điện thoại.
+- Các phần thiết yếu tiếp theo còn thiếu gồm chuyển tiếp ảnh/tệp, gửi nhiều tệp, lịch sử chat riêng và các thao tác quản trị nhóm. Theo dõi phạm vi và bằng chứng tại `FEATURE_PARITY.md` và `VALIDATION.md`.

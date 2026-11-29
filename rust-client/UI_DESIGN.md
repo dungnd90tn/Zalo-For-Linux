@@ -204,3 +204,7 @@ Tạo bình chọn có mục **Cho thành viên thêm phương án** sau danh s�
 Thẻ bình chọn đủ điều kiện có mục **Thêm phương án**, ô nhập và hai nút **Lưu phương án/Hủy**. Việc thêm giữ nguyên phiếu đã chọn. Chỉ nút lưu gửi yêu cầu. Nội dung nhập được giữ khi lỗi, và kết quả chưa rõ cho phép cập nhật nhưng khóa gửi thêm.
 
 Tạo bình chọn có mục **Ghim bình chọn**, mặc định tắt. Khi đã tạo, giao diện phân biệt ghim đã xác nhận và chưa xác nhận được ghim. Cả hai đều kết thúc lượt tạo và chỉ hiện **Xong**, giữ nguyên bản nháp hội thoại. Thiếu quyền ghim hoặc bảng ghim đầy chặn yêu cầu trước khi tạo.
+
+Từ **+ → Mở hội thoại → Tạo nhóm**, hộp thoại cho nhập tên, tìm bạn bè đã đồng bộ và chọn 2–10 người. Khi chuẩn hóa làm đổi tên, hiện **Tên nhóm sẽ dùng** trước nút tạo. Chỉ nút **Tạo nhóm** gửi yêu cầu; Enter không gửi. Giữ bản nháp và trạng thái chưa rõ kết quả qua lần đóng/mở hộp thoại. Phản hồi phải khớp tài khoản, thế hệ đăng nhập, quyền riêng tư và request ID. Sau xác nhận, hướng dẫn **Danh bạ → Nhóm → Cập nhật** để tìm nhóm; không tự dựng hội thoại hoặc thành viên.
+
+Hàng chọn bạn bè cao 44 px, nội dung căn trái, tên dài rút gọn và hiện đầy đủ khi hover. Cả hàng nhận click; ID tương tác gắn với liên hệ và editor để kết quả tìm kiếm thay đổi không nhận nhầm thao tác đang nhấn. Kiểm tra cả tên ngắn trong modal thật, không chỉ tên dài lấp đầy hàng.

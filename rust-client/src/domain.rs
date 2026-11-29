@@ -9,6 +9,7 @@ pub use read_state::{
 use serde::{Deserialize, Serialize};
 
 pub mod attachment;
+pub mod group_create;
 pub(crate) mod info;
 pub mod media;
 pub mod mention;

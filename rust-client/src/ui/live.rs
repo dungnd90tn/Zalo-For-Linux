@@ -67,6 +67,8 @@ pub(super) struct LiveState {
     #[cfg(feature = "messaging")]
     pub poll_create: super::poll_create::CreatePoll,
     #[cfg(feature = "messaging")]
+    pub group_create: super::group_create::GroupCreate,
+    #[cfg(feature = "messaging")]
     pub remote_history: super::remote_history::RemoteHistory,
     #[cfg(feature = "messaging")]
     pub mention_picker: super::mentions::Picker,
@@ -159,6 +161,8 @@ impl LiveState {
             polls: Default::default(),
             #[cfg(feature = "messaging")]
             poll_create: Default::default(),
+            #[cfg(feature = "messaging")]
+            group_create: Default::default(),
             #[cfg(feature = "messaging")]
             remote_history: Default::default(),
             #[cfg(feature = "messaging")]
@@ -261,6 +265,7 @@ impl LiveState {
         self.group_pins.set_scope(None);
         self.polls = Default::default();
         self.poll_create.interrupted();
+        self.group_create.interrupted();
         self.remote_history.worker_closed();
         self.directory.privacy_reset(&self.context, false);
         match LiveWorker::start(
@@ -310,6 +315,7 @@ impl LiveState {
                 self.delete_for_me.interrupted();
                 self.groups.worker_closed();
                 self.poll_create.interrupted();
+                self.group_create.interrupted();
                 self.remote_history.worker_closed();
                 self.mention_picker.set_scope(None);
                 self.photo_preview.clear();
@@ -344,6 +350,7 @@ impl LiveState {
         self.groups.worker_closed();
         self.polls = Default::default();
         self.poll_create.interrupted();
+        self.group_create.interrupted();
         self.remote_history.worker_closed();
         self.mention_picker.set_scope(None);
         self.photo_preview.clear();
@@ -648,6 +655,7 @@ impl NativeApp {
                         state.group_pins = Default::default();
                         state.polls = Default::default();
                         state.poll_create.clear();
+                        state.group_create.clear();
                         state.remote_history = Default::default();
                         state.mention_picker = Default::default();
                         state.uploads = Default::default();
@@ -900,6 +908,14 @@ impl NativeApp {
         let Some(event) = state.privacy.project(event) else {
             return;
         };
+        if matches!(
+            &event,
+            LiveEvent::GroupCreateTargets { .. } | LiveEvent::GroupCreated { .. }
+        ) {
+            let scope = super::group_create::scope(state);
+            state.group_create.observe(scope.as_ref(), &event);
+            return;
+        }
         match &event {
             LiveEvent::Received { message, .. }
                 if matches!(message.media, Some(crate::domain::MediaDescriptor::Poll(_))) =>
@@ -1219,6 +1235,7 @@ impl NativeApp {
                             state.group_pins = Default::default();
                             state.polls = Default::default();
                             state.poll_create.clear();
+                            state.group_create.clear();
                             state.remote_history = Default::default();
                             state.mention_picker = Default::default();
                             state.uploads = Default::default();
@@ -1327,6 +1344,7 @@ fn show_target_dialog(
     ctx: &egui::Context,
 ) -> bool {
     let colors = crate::theme::palette(ctx);
+    let mut create_group = false;
     let mut accepted = false;
     let mut open = state.open_dialog;
     let mut requested = false;
@@ -1387,9 +1405,19 @@ fn show_target_dialog(
                 if ui.button("Hủy").clicked() {
                     cancelled = true;
                 }
+                create_group = ui
+                    .add_enabled(
+                        state.account.is_some() && state.privacy.ready(),
+                        egui::Button::new("Tạo nhóm"),
+                    )
+                    .clicked();
             });
         },
     );
+    if create_group {
+        open = false;
+        super::group_create::open(state, ctx);
+    }
     if response.closed || cancelled {
         open = false;
     }
@@ -2950,6 +2978,7 @@ pub(in crate::ui) mod tests {
         let album_scene = std::env::var("ZALO_UI_FIXTURE_ALBUM").ok();
         let voice_scene = std::env::var("ZALO_UI_FIXTURE_VOICE").ok();
         let media_mode = std::env::var("ZALO_UI_FIXTURE_MEDIA").ok();
+        let group_create = std::env::var("ZALO_UI_FIXTURE_GROUP_CREATE").ok();
         let poll_create = std::env::var_os("ZALO_UI_FIXTURE_POLL_CREATE").is_some();
         let poll_details = matches!(
             media_mode.as_deref(),
@@ -2971,6 +3000,7 @@ pub(in crate::ui) mod tests {
         let cached = album_scene.is_some()
             || voice_scene.is_some()
             || media_mode.is_some()
+            || group_create.is_some()
             || poll_create
             || forward_scene.is_some()
             || recall_scene.is_some()
@@ -3030,6 +3060,7 @@ pub(in crate::ui) mod tests {
                     || album_scene.is_some()
                     || voice_scene.is_some()
                     || poll_details
+                    || group_create.is_some()
                     || poll_create
                     || forward_scene.is_some()
                     || recall_scene.is_some()
@@ -3085,6 +3116,11 @@ pub(in crate::ui) mod tests {
                     app.model.messages = vec![messages[0].clone()];
                     app.drafts.select("d:22").unwrap();
                     app.drafts.active.text = "Bản nháp ngoại tuyến".into();
+                }
+                if let Some(mode) = &group_create {
+                    let state = app.live.as_mut().unwrap();
+                    let scope = super::super::group_create::scope(state).unwrap();
+                    state.group_create.fixture(&cc.egui_ctx, scope, mode);
                 }
                 if poll_create {
                     let thread = "g:22";

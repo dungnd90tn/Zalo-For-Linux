@@ -12,6 +12,8 @@ pub(crate) mod forward;
 #[cfg(feature = "messaging")]
 pub(crate) mod group_actions;
 #[cfg(feature = "messaging")]
+pub(crate) mod group_create;
+#[cfg(feature = "messaging")]
 pub(crate) mod group_pins;
 #[cfg(feature = "messaging")]
 pub(crate) mod group_poll;

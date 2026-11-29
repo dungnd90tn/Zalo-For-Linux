@@ -40,6 +40,7 @@ mod e2ee_threads;
 mod echo_recovery;
 mod forward;
 mod group_actions;
+mod group_create;
 mod group_pins;
 mod group_poll;
 mod group_poll_create;
@@ -2278,6 +2279,8 @@ async fn handle_command(
     match command {
         LiveCommand::React { .. }
         | LiveCommand::ReactionState { .. }
+        | LiveCommand::GroupCreateTargets { .. }
+        | LiveCommand::CreateGroup { .. }
         | LiveCommand::GroupMembers { .. }
         | LiveCommand::GroupPins { .. }
         | LiveCommand::SetGroupPin { .. }
@@ -2968,6 +2971,7 @@ async fn run_inner(
     let mut history = remote_history::History::default();
     let mut polls = group_poll::Polls::default();
     let mut poll_creations = group_poll_create::Creations::default();
+    let mut group_creations = group_create::Creations::default();
     let mut reactions = reactions::Reactions::default();
     let mut groups = group_actions::Groups::default();
     let mut pins = group_pins::Pins::default();
@@ -3045,6 +3049,7 @@ async fn run_inner(
         history.start_newest(original_epoch, events, &session, &client);
         polls.retain(original_epoch, events);
         poll_creations.retain(original_epoch, events);
+        group_creations.retain(original_epoch, events);
         uploads
             .check_original_entitlement(original_epoch, &session, &client, events)
             .await?;
@@ -3121,6 +3126,7 @@ async fn run_inner(
                 let Some(command) = history.command(command, remote_history::epoch(connection.as_ref()), &db, events, &session, &client).await? else { continue; };
                 let Some(command) = polls.command(command, original_epoch, &db, events, &session, transports).await? else { continue; };
                 let Some(command) = poll_creations.command(command, original_epoch, &db, events, &session, transports).await? else { continue; };
+                let Some(command) = group_creations.command(command, original_epoch, &db, events, &session, transports).await? else { continue; };
                 let Some(command) = forwards.command(command, connection.as_ref(), &db, events, &session, &client).await? else { continue; };
                 let sticker_session = sticker_catalog::authenticated_at(connection.as_ref());
                 if let Some(request) = sticker_catalog::Request::from_command(&command) {
@@ -3245,6 +3251,7 @@ async fn run_inner(
             completed = polls.next() => {
                 group_poll::Polls::complete(completed, original_epoch, &db, events).await?;
             },
+            completed = group_creations.next() => { events.emit(completed).await?; },
             completed = poll_creations.next() => {
                 events.emit(completed).await?;
             },
@@ -3302,7 +3309,8 @@ async fn run_inner(
                         completed = pins.next() => {
                             events.emit(completed).await?;
                         },
-                        completed = poll_creations.next() => {
+                        completed = group_creations.next() => { events.emit(completed).await?; },
+            completed = poll_creations.next() => {
                             events.emit(completed).await?;
                         },
                         command = commands.recv() => {
@@ -3313,6 +3321,7 @@ async fn run_inner(
                             let Some(command) = history.command(command, None, &db, events, &session, &client).await? else { continue; };
                             let Some(command) = polls.command(command, None, &db, events, &session, transports).await? else { continue; };
                             let Some(command) = poll_creations.command(command, None, &db, events, &session, transports).await? else { continue; };
+                            let Some(command) = group_creations.command(command, None, &db, events, &session, transports).await? else { continue; };
                             let Some(command) = forwards.command(command, None, &db, events, &session, &client).await? else { continue; };
                             if let Some(request) = sticker_catalog::Request::from_command(&command) {
                                 sticker_search.start(request, None, events, &session, &client).await?;

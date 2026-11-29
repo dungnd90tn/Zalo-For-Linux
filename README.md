@@ -26,6 +26,7 @@ Dự án kết hợp giao diện `egui`/`eframe`, lịch sử trò chuyện lưu
 - **Thu hồi ảnh và tệp** (bản đang phát triển). Bấm chuột phải vào ảnh hoặc tệp đã gửi từ ứng dụng Linux và được Zalo xác nhận, rồi chọn **Thu hồi** trong thời hạn cho phép. Với album, chọn từng ảnh cần thu hồi. Sau khi Zalo xác nhận, khung xem đóng và lượt tải đang chạy của tin đó dừng. Các bản đã tải ra máy vẫn ở thư mục lưu.
 - **Theo dõi tin mới:** lọc hội thoại **Chưa đọc** theo các tin mới nhận trên máy này. Tin gửi hiện trạng thái chuyển/đã xem khi có dữ liệu xác nhận.
 - **Thông báo Linux:** mặc định chỉ báo **Bạn có tin nhắn mới**. Bật xem trước nội dung ở **bánh răng → Thông báo**. Hội thoại ẩn hoặc đang tắt thông báo không phát cảnh báo.
+- **Tạo nhóm** (bản đang phát triển). Bấm **+ → Mở hội thoại → Tạo nhóm**, nhập tên và chọn từ 2 đến 10 bạn bè trong danh bạ đã đồng bộ. Kiểm tra tên sẽ dùng rồi bấm **Tạo nhóm**. Kết quả cho biết số người Zalo xác nhận thêm, nếu có. Sau đó mở **Danh bạ → Nhóm → Cập nhật** để tìm nhóm. Lượt chưa rõ kết quả không được gửi lại với cùng tập thành viên.
 - **Thành viên nhóm:** mở **Thông tin hội thoại → Thành viên** để xem danh sách theo quyền của bạn, tối đa 50 người mỗi trang. Với nhóm thường tối đa 100 thành viên, bạn có thể mời một người bạn hoặc rời nhóm nếu quyền hiện tại cho phép. Hội thoại đã rời vẫn mở được để đọc lịch sử đã lưu.
 - **Nhắc tên trong nhóm.** Gõ `@` rồi chọn thành viên bằng chuột hoặc phím ↑/↓ và Enter. Chọn **Nhắc tất cả · @All** khi nhóm nằm trong giới hạn Zalo xác nhận và bạn có quyền gửi. Gõ `@All` mà chưa chọn gợi ý chỉ gửi văn bản thường.
 - **Ghim tin nhắn nhóm** (bản đang phát triển). Bấm chuột phải vào tin văn bản để ghim hoặc bỏ ghim nếu có quyền. Mở **Thông tin hội thoại → Tin nhắn đã ghim** để cập nhật danh sách và đi đến tin đã lưu trên máy. Tính năng cần dịch vụ bảng nhóm v2 của Zalo.
@@ -196,7 +197,7 @@ Sau mỗi lần biên dịch bản mới, chạy lại trình cài đặt để 
 | Đồng bộ | Lịch sử chat cá nhân, lịch sử ngoài phần văn bản nhóm được hỗ trợ, thành viên nhóm lớn và cộng đồng, xác nhận tải ảnh đại diện trên tài khoản thực |
 | Nội dung | Gửi ảnh gốc ngoài phạm vi JPEG hiện tại, gửi nhiều tệp, tin thoại mã hóa, tiếp tục lượt tải dở và các mẫu thẻ OA còn lại |
 | Thao tác tin nhắn | Ghim trong chat cá nhân, cập nhật tin ghim theo thời gian thực, chuyển tiếp ảnh/tệp, thu hồi ảnh và tệp gửi từ thiết bị khác, xác nhận nhắc tất cả/chuyển tiếp/thu hồi/đồng bộ xóa trên thiết bị thật, nhập số chưa đọc từ lịch sử và xác nhận lấy bù cảm xúc khi kết nối lại |
-| Quản lý nhóm | Tạo nhóm, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
+| Quản lý nhóm | Ảnh đại diện khi tạo nhóm, nhóm lớn/cộng đồng, xóa thành viên, chuyển quyền trưởng nhóm, mời nhiều người và tham gia lại nhóm đã rời |
 | Bình chọn và tìm kiếm | Xác nhận trên tài khoản thật và tìm kiếm toàn bộ tin nhắn |
 | Tích hợp Linux | Khay hệ thống, thông báo sau khi thoát hẳn, chụp màn hình và kiểm tra trên nhiều môi trường desktop |
 | Đăng nhập và mã hóa | Đăng nhập số điện thoại và nhắn tin Signal/E2EE trong bản sử dụng thực tế |
@@ -221,6 +222,8 @@ Dùng `--profile-root` và `--profile` để chọn vị trí/tên hồ sơ, ho�
 PIN và giá trị băm dùng để xác minh PIN chỉ được giữ trong bộ nhớ khi ứng dụng chạy, không lưu bền vững vào hồ sơ. Cơ chế khóa hội thoại kiểm soát việc hiển thị; **PIN không mã hóa cơ sở dữ liệu SQLite**.
 
 Quá trình nâng cấp cấu trúc cơ sở dữ liệu SQLite giữ lại dữ liệu cũ được hỗ trợ. Tệp thực thi cũ có thể không đọc được cấu trúc dữ liệu mới; thay tệp thực thi không đồng nghĩa với hạ phiên bản cơ sở dữ liệu. Ứng dụng chưa tự nhập lịch sử từ ứng dụng desktop đang có.
+
+Bản mã nguồn đang phát triển dùng schema 32 để giữ các lượt tạo nhóm chưa rõ kết quả. Khi hồ sơ đã nâng cấp, tệp thực thi dùng schema cũ sẽ từ chối mở hồ sơ đó.
 
 ### Chẩn đoán lỗi
 

@@ -21,6 +21,7 @@ pub(crate) use group_actions::GroupActionFailure;
 #[cfg(feature = "messaging")]
 pub use group_actions::{GroupActionOutcome, GroupInviteTarget};
 mod group_actions;
+mod group_creation;
 #[cfg(feature = "messaging")]
 mod group_history;
 mod group_pins;
@@ -50,7 +51,7 @@ mod voices;
 pub(crate) use sticker_send::Reservation as StickerReservation;
 
 pub const MAX_REFRESH_MESSAGES: usize = 50;
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// One received message with optional outbox hint and complete rich sidecars.
 /// The immutable metadata commits with its message and receive cursor.
@@ -506,6 +507,7 @@ impl MessageStore {
         group_pins::initialize(&conn)?;
         poll_closure::initialize(&conn)?;
         poll_creation::initialize(&conn)?;
+        group_creation::initialize(&conn)?;
         poll_options::initialize(&conn)?;
         poll_votes::initialize(&conn)?;
         sticker_send::initialize(&conn)?;

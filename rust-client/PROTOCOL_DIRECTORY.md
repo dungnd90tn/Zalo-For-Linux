@@ -48,3 +48,35 @@ Structured `webchat` / `msginfo.actionlist` previews carry the full source conte
 Schema six extends the same full-scope binding/chunk rules to photo/OA `message_media`, with one combined 4 MiB information/media budget. All message projections and metadata bindings are checked before the first chunk reaches the sink. Actual HTTP→actor→WSS tests cover both orders for 205 previews with shared direct/group IDs, complete unknown content after restart, and exact legacy-placeholder enrichment while retaining cursor 900, original message tuples and outbox. Source-backed missing/null optional collections are empty; malformed non-null values still reject the response. See [media contracts](PROTOCOL_MEDIA.md). Closed directory stage/category diagnostics distinguish nonfatal partial discovery from socket disconnection.
 
 The modules are linked. `cargo test --locked --offline --all-features directory` passed 25 targeted tests at the earlier directory checkpoint (protocol, real SQLite, real loopback TLS plus UI). TLS fixtures use a separate Node `crypto` oracle for AES-CBC request decoding and encrypted responses, never production sessions. Coverage includes multi-page groups, named cached conversations, repeat deduplication, cross-account isolation, version-2 migration, capacity rollback, partial names, full-cache Vietnamese search, >2 MiB metadata, redirects/size limits, cancellation and sink backpressure. Runtime actor integration has its own acceptance checks; no real-account directory or history acceptance has been performed.
+
+
+## Ordinary group creation
+
+The active desktop path uses encrypted authenticated GET `/api/group/create/v2`
+(N398881–398904). Parameters include numeric `clientId`, `gname`, `gdesc: null`,
+string `members`, matching `memberTypes: [-1, ...]`, `nameChanged: 1`,
+`createLink: 1`, `clientLang: "VN"`, `imei` and ordinary `groupType: 1`.
+The source client-ID generator uses monotonic millisecond timestamps
+(compact bundle 269915–269929, creation caller 324480). Native uses a no-retry,
+fresh-connection transport for this mutation despite its GET method.
+
+Native requires 2–10 distinct cached friends, excluding the account, blocked
+contacts and hidden conversations. Ten is a conservative client bound. The
+name follows the source's special-character stripping and trimming, then the
+50 UTF-16 limit (compact 324669 and 267172). The UI previews a changed name.
+Search returns at most 25 matching cached friends. Account/privacy eligibility
+and selected friends are rechecked before the durable reservation and dispatch.
+
+Schema 32 adds at most 100 unresolved guards per account, keyed by the canonical
+member set, with an exact draft digest for settlement. Renaming or reordering
+cannot bypass an uncertain request. Definite non-dispatch or a valid creation
+reply releases the exact reservation; after-dispatch failures remain blocked
+across restart. No automatic create retry is allowed.
+
+A valid `groupId` confirms creation. Only a unique `sucessMembers` subset of the
+requested IDs, optionally including the account, supplies an added-member count
+(N157792–157818). Partial or absent details never fabricate membership. The reply
+does not create local group metadata or a chat; normal authenticated directory
+refresh discovers it. Avatar upload, communities and encrypted-group creation
+are outside this path. Synthetic TLS/UI checks do not establish real-service
+acceptance.

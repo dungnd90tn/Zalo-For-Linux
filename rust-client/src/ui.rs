@@ -24,6 +24,8 @@ mod forward;
 #[cfg(feature = "messaging")]
 mod group_actions;
 #[cfg(feature = "messaging")]
+mod group_create;
+#[cfg(feature = "messaging")]
 mod group_members;
 #[cfg(feature = "messaging")]
 mod group_pins;
@@ -263,6 +265,7 @@ impl NativeApp {
                 || state.delete_for_me.is_open()
                 || state.groups.is_open()
                 || state.poll_create.is_open()
+                || state.group_create.is_open()
             {
                 return true;
             }
@@ -2321,6 +2324,7 @@ impl eframe::App for NativeApp {
             self.sync_group_pins();
             self.sync_polls(ctx);
             self.sync_poll_create();
+            self.sync_group_create();
             self.sync_remote_history();
         }
         self.update_modal_input(ctx);
@@ -2359,6 +2363,7 @@ impl eframe::App for NativeApp {
             self.show_delete_for_me(ctx);
             self.show_group_dialogs(ctx);
             self.show_poll_create(ctx);
+            self.show_group_create(ctx);
             self.sync_reactions(ctx);
             self.finish_attention_frame(ctx);
         }

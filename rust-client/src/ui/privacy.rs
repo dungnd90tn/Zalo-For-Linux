@@ -367,6 +367,16 @@ impl Privacy {
                     return None;
                 }
             }
+            LiveEvent::GroupCreateTargets {
+                privacy_revision, ..
+            }
+            | LiveEvent::GroupCreated {
+                privacy_revision, ..
+            } => {
+                if !self.ready() || *privacy_revision != self.revision {
+                    return None;
+                }
+            }
             LiveEvent::DirectoryPage { entries, .. } => {
                 if !self.ready() {
                     return None;
@@ -521,6 +531,7 @@ impl NativeApp {
             state.group_pins.set_scope(None);
             state.polls.clear_view();
             state.poll_create.clear();
+            state.group_create.clear();
             state.remote_history.clear_view();
             state.mention_picker.set_scope(None);
         }
@@ -544,6 +555,7 @@ impl NativeApp {
             state.forwarding.worker_closed();
             state.recall.worker_closed();
             state.groups.worker_closed();
+            state.group_create.interrupted();
             state.remote_history.worker_closed();
             state.privacy.reset_worker();
             state.connection = crate::app::live::LiveConnection::Offline;

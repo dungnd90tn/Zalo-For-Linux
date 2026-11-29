@@ -30,6 +30,32 @@ impl Projection {
     }
     pub fn event(&self, mut event: LiveEvent) -> Option<LiveEvent> {
         match &mut event {
+            LiveEvent::GroupCreateTargets {
+                privacy_revision,
+                targets,
+                ..
+            } => {
+                if !self.confirmed
+                    || self.status != LivePrivacyStatus::Ready
+                    || *privacy_revision != self.revision
+                {
+                    *targets = None;
+                } else if let Some(targets) = targets {
+                    targets
+                        .retain(|target| !self.hidden.contains(&format!("d:{}", target.contact)));
+                }
+            }
+            LiveEvent::GroupCreated {
+                privacy_revision,
+                outcome,
+                ..
+            } if !self.confirmed
+                || self.status != LivePrivacyStatus::Ready
+                || *privacy_revision != self.revision =>
+            {
+                *outcome = GroupCreateOutcome::Unknown;
+            }
+
             LiveEvent::GroupMembers {
                 thread,
                 privacy_revision,

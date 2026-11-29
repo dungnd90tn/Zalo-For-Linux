@@ -224,6 +224,25 @@ pub enum PollVoteOutcome {
     Unknown,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum GroupCreateOutcome {
+    Unavailable,
+    Unknown,
+    Created {
+        group_id: String,
+        confirmed_members: Option<usize>,
+        requested_members: usize,
+    },
+}
+impl std::fmt::Debug for GroupCreateOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "Unavailable",
+            Self::Unknown => "Unknown",
+            Self::Created { .. } => "Created { scoped: true }",
+        })
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PollCreateOutcome {
     Accepted { poll_id: u64 },
@@ -282,6 +301,17 @@ pub use crate::protocol::reactions::{
 
 #[derive(Debug)]
 pub enum LiveCommand {
+    GroupCreateTargets {
+        request_id: u64,
+        privacy_revision: u64,
+        query: String,
+    },
+    CreateGroup {
+        request_id: u64,
+        privacy_revision: u64,
+        draft: crate::domain::group_create::GroupDraft,
+    },
+
     React {
         request_id: u64,
         thread: String,
@@ -609,6 +639,20 @@ pub enum FileTransferPhase {
 }
 #[derive(Debug)]
 pub enum LiveEvent {
+    GroupCreateTargets {
+        account_id: String,
+        request_id: u64,
+        privacy_revision: u64,
+        query: String,
+        targets: Option<Vec<GroupInviteTarget>>,
+    },
+    GroupCreated {
+        account_id: String,
+        request_id: u64,
+        privacy_revision: u64,
+        outcome: GroupCreateOutcome,
+    },
+
     GroupPins {
         account_id: String,
         request_id: u64,
@@ -1054,6 +1098,8 @@ impl LiveEvent {
             | Self::ReactionFinished { account_id, .. }
             | Self::ReactionState { account_id, .. }
             | Self::ReactionsChanged { account_id, .. }
+            | Self::GroupCreateTargets { account_id, .. }
+            | Self::GroupCreated { account_id, .. }
             | Self::GroupMembers { account_id, .. }
             | Self::GroupInviteTargets { account_id, .. }
             | Self::GroupActionFinished { account_id, .. }
@@ -1284,6 +1330,17 @@ impl LiveWorker {
                     && after.as_ref().is_none_or(|value| value.len() == 67)
             }
             LiveCommand::CancelGroupMembers { request_id } => *request_id > 0,
+            LiveCommand::GroupCreateTargets {
+                request_id, query, ..
+            } => {
+                *request_id > 0
+                    && query.len() <= 512
+                    && query.chars().count() <= 128
+                    && !query.chars().any(char::is_control)
+            }
+            LiveCommand::CreateGroup {
+                request_id, draft, ..
+            } => *request_id > 0 && draft.validated(&self.account).is_ok(),
             LiveCommand::GroupPins {
                 request_id, thread, ..
             } => {
@@ -2624,6 +2681,8 @@ impl super::Model {
             | LiveEvent::ReactionFinished { .. }
             | LiveEvent::ReactionState { .. }
             | LiveEvent::ReactionsChanged { .. }
+            | LiveEvent::GroupCreateTargets { .. }
+            | LiveEvent::GroupCreated { .. }
             | LiveEvent::GroupMembers { .. }
             | LiveEvent::GroupInviteTargets { .. }
             | LiveEvent::GroupActionFinished { .. }

@@ -66,6 +66,7 @@ enum Reply {
     Reactions,
     ReactionReplay,
     GroupActions(bool),
+    GroupCreate(group_create_tests::Mode),
     GroupPins(bool),
     UpgradeForbidden,
     DesktopHeaders,
@@ -1347,7 +1348,9 @@ fn serve(
                 {
                     std::thread::park_timeout(Duration::from_millis(2));
                 }
-                if matches!(reply, Reply::Privacy)
+                if matches!(reply, Reply::GroupCreate(group_create_tests::Mode::Hidden)) {
+                    json!({"pin":"81dc9bdb52d04dc20036dbd8313ed055","threads":[{"is_group":0,"thread_id":"55"}]})
+                } else if matches!(reply, Reply::Privacy)
                     || (matches!(reply, Reply::FileUpload(_) | Reply::PhotoUpload(_))
                         && state.privacy_policy.load(Ordering::SeqCst) != 0)
                 {
@@ -1489,6 +1492,11 @@ fn serve(
     let route = path.split('?').next().unwrap();
     let cipher =
         SessionCipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=").unwrap();
+    if let Reply::GroupCreate(mode) = reply {
+        if group_create_tests::respond(&mut stream, &state, &cipher, mode, &path, &headers, &body) {
+            return;
+        }
+    }
     if let Reply::StickerSend(mode) = reply {
         if sticker_send_tests::respond(&mut stream, &state, &cipher, mode, &path, &headers, &body) {
             return;
@@ -6452,6 +6460,7 @@ mod file_fixture;
 mod file_upload_tests;
 mod forward_batch_tests;
 
+mod group_create_tests;
 mod group_history_tests;
 mod group_pin_tests;
 mod group_poll_tests;
