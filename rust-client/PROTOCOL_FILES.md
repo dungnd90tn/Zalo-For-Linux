@@ -90,9 +90,9 @@ No live account is used by these fixtures.
 
 Cloud files above 100 MiB, resumable transfer, folder upload and encrypted file
 sending remain unavailable. Forwarding an existing file remains pending and is
-separate from uploading a newly selected source. The bounded direct-JPEG path is
+separate from uploading a newly selected source. The bounded direct-source JPEG path to one friend or eligible ordinary group is
 described in [ordinary direct-photo forwarding](PROTOCOL_MEDIA.md#ordinary-direct-photo-forwarding);
-group, album and encrypted-photo forwarding remain pending.
+group sources, multiple recipients, albums and encrypted-photo forwarding remain pending.
 
 ## Receiving files (implemented, unverified against the real service)
 

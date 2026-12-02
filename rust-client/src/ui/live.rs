@@ -3340,7 +3340,7 @@ pub(in crate::ui) mod tests {
                 if let Some(scene) = forward_scene.as_deref() {
                     app.model.messages[0].id = "901".into();
                     app.model.messages[0].source_client_id = Some("900".into());
-                    if scene.starts_with("photo-") {
+                    if super::super::forward::photo_fixture_state(scene).is_some() {
                         let message = &mut app.model.messages[0];
                         message.media = Some(crate::domain::MediaDescriptor::Photo(crate::domain::PhotoDescriptor {
                             title: "Ảnh minh họa tổng hợp".into(),

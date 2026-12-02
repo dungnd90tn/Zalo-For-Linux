@@ -196,7 +196,6 @@ mod live {
     }
 
     fn destination(store: &MessageStore, account: &str, thread: &str) -> Result<()> {
-        ordinary(&store.conn, account, thread)?;
         store.forward_destination_valid(account, thread)
     }
 
@@ -407,28 +406,7 @@ mod live {
             query: &str,
         ) -> Result<Vec<crate::store::forward::ForwardTarget>> {
             source(&self.conn, account, thread, id)?;
-            ensure!(
-                query.chars().count() <= 128 && !query.chars().any(char::is_control),
-                "Invalid query"
-            );
-            let folded = crate::domain::fold_search(query);
-            let pattern = format!(
-                "%{}%",
-                folded
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            let mut statement=self.conn.prepare_cached("SELECT thread_id,display_name FROM directory_entries d WHERE account_id=?1 AND is_group=0 AND remote_id<>?1 AND is_friend=1 AND COALESCE(is_blocked,0)=0 AND search_name LIKE ?2 ESCAPE '\\' AND NOT EXISTS(SELECT 1 FROM temp.live_hidden h WHERE h.account_id=d.account_id AND h.thread_id=d.thread_id) AND NOT EXISTS(SELECT 1 FROM e2ee_threads e WHERE e.account_id=d.account_id AND e.thread_id=d.thread_id) ORDER BY display_name,thread_id LIMIT 25")?;
-            let entries = statement
-                .query_map(params![account, pattern], |r| {
-                    Ok(crate::store::forward::ForwardTarget {
-                        thread_id: r.get(0)?,
-                        title: r.get(1)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok(entries)
+            self.cached_forward_targets(account, query)
         }
         pub(crate) fn reserve_photo_forward(
             &mut self,
@@ -790,6 +768,7 @@ mod tests {
                 40,
                 &urls,
                 &source.reference,
+                None,
             )
             .unwrap();
             let info: serde_json::Value =
@@ -822,9 +801,14 @@ mod tests {
         crate::protocol::forward::ForwardReference,
         MediaMessageContent,
     ) {
-        use crate::protocol::{messaging::Target, photo::PhotoUrls, photo_forward as wire};
-        store.replace_live_privacy("11", &[], None).unwrap();
+        seed_photo_source(store);
         store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,is_friend,is_blocked,observed_at_ms) VALUES('11','d:33','33',0,'Synthetic','synthetic',1,0,1000)",[]).unwrap();
+        dispatch_photo_forward_to(store, "d:33")
+    }
+
+    #[cfg(feature = "messaging")]
+    fn seed_photo_source(store: &mut MessageStore) {
+        store.replace_live_privacy("11", &[], None).unwrap();
         let raw=MediaMessageContent::new(MediaKind::Photo,&serde_json::json!({"title":"Caption","description":"Caption","href":"https://synthetic.zdn.vn/source.jpg","thumb":"https://synthetic.zdn.vn/thumb.jpg","params":{"width":60,"height":40}})).unwrap();
         let message = Message {
             account_id: "11".into(),
@@ -846,12 +830,24 @@ mod tests {
             .receive_batch_with_media("11", &[(message.clone(), None, None, Some(raw))], None)
             .unwrap();
         persist_source(&store.conn, &message, Some("800"), Some(true)).unwrap();
+    }
+
+    #[cfg(feature = "messaging")]
+    fn dispatch_photo_forward_to(
+        store: &mut MessageStore,
+        thread: &str,
+    ) -> (
+        u64,
+        crate::protocol::forward::ForwardReference,
+        MediaMessageContent,
+    ) {
+        use crate::protocol::{messaging::Target, photo::PhotoUrls, photo_forward as wire};
         let (client, source) = store
-            .reserve_photo_forward("11", "d:22", "900", "d:33", 2000)
+            .reserve_photo_forward("11", "d:22", "900", thread, 2000)
             .unwrap();
         let urls=PhotoUrls::from_value(&serde_json::json!({"org":"https://synthetic.zdn.vn/uploaded.jpg","thumb":"https://synthetic.zdn.vn/uploaded-thumb.jpg","hd":"https://synthetic.zdn.vn/uploaded.jpg"})).unwrap();
         let parameters = wire::parameters(
-            &Target::from_thread("d:33").unwrap(),
+            &Target::from_thread(thread).unwrap(),
             client,
             "synthetic-device",
             &source.title,
@@ -859,6 +855,7 @@ mod tests {
             40,
             &urls,
             &source.reference,
+            thread.starts_with("g:").then_some(0),
         )
         .unwrap();
         let canonical = wire::content(&source.title, 60, 40, &urls).unwrap();
@@ -867,6 +864,152 @@ mod tests {
             .unwrap();
         store.begin_photo_forward("11", client).unwrap();
         (client, source.reference, canonical)
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn photo_destinations_include_ordinary_groups_and_recheck_scoped_cached_guards() {
+        let mut store = MessageStore::in_memory().unwrap();
+        seed_photo_source(&mut store);
+        store.conn.execute_batch(
+            "INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,is_friend,is_blocked,member_count,observed_at_ms)
+             VALUES('11','d:33','33',0,'Bảo Bạn','bao ban',1,0,NULL,1),
+                   ('11','g:33','33',1,'Bảo Nhóm','bao nhom',NULL,NULL,99,1),
+                   ('11','g:44','44',1,'Bảo Ẩn','bao an',NULL,NULL,NULL,1),
+                   ('11','g:45','45',1,'Bảo Kín','bao kin',NULL,NULL,3,1),
+                   ('11','g:46','46',1,'Bảo Cũ','bao cu',NULL,NULL,3,1),
+                   ('11','g:47','47',1,'Bảo Chờ','bao cho',NULL,NULL,3,1),
+                   ('11','g:48','48',1,'Bảo Lớn','bao lon',NULL,NULL,100,1),
+                   ('11','g:50','50',1,'Bảo Rỗng','bao rong',NULL,NULL,0,1),
+                   ('77','g:49','49',1,'Bảo Khác','bao khac',NULL,NULL,3,1);
+             INSERT INTO e2ee_threads VALUES('11','g:45');
+             INSERT INTO group_left VALUES('11','g:46',1);
+             INSERT INTO group_left VALUES('77','g:33',1);",
+        ).unwrap();
+        store
+            .replace_live_privacy("11", &["g:44".into()], Some("g:44"))
+            .unwrap();
+        store.prepare_group_leave("11", "g:47", 1).unwrap();
+        let targets = store
+            .photo_forward_targets("11", "d:22", "900", "Bảo")
+            .unwrap();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.thread_id.as_str())
+                .collect::<Vec<_>>(),
+            ["d:33", "g:33"]
+        );
+        for thread in [
+            "g:44", "g:45", "g:46", "g:47", "g:48", "g:49", "g:50", "g:51", "d:11",
+        ] {
+            assert!(
+                store
+                    .reserve_photo_forward("11", "d:22", "900", thread, 2000)
+                    .is_err(),
+                "{thread}"
+            );
+        }
+        assert!(store
+            .photo_forward_targets("77", "d:22", "900", "")
+            .is_err());
+        assert!(store
+            .photo_forward_targets("11", "g:22", "900", "")
+            .is_err());
+        assert!(store
+            .photo_forward_targets("11", "d:22", "900", "\n")
+            .is_err());
+        let (client, _) = store
+            .reserve_photo_forward("11", "d:22", "900", "g:33", 2000)
+            .unwrap();
+        store.photo_forward_valid("11", client).unwrap();
+        assert!(store.photo_forward_valid("77", client).is_err());
+        store.prepare_group_leave("11", "g:33", 2001).unwrap();
+        assert!(store.photo_forward_valid("11", client).is_err());
+        store.fail_photo_forward("11", client, false).unwrap();
+        // The same remote ID in a direct thread remains independent of group leave.
+        store
+            .reserve_photo_forward("11", "d:22", "900", "d:33", 2002)
+            .unwrap();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn unknown_group_photo_forward_survives_restart_and_keeps_thread_pair_identity() {
+        let path = std::env::temp_dir().join(format!(
+            "photo-forward-group-{}.sqlite",
+            crate::domain::local_message_id().unwrap()
+        ));
+        let mut store = MessageStore::open(&path).unwrap();
+        seed_photo_source(&mut store);
+        store.conn.execute_batch(
+            "INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,is_friend,is_blocked,member_count,observed_at_ms)
+             VALUES('11','g:33','33',1,'Synthetic group','synthetic group',NULL,NULL,3,1),
+                   ('11','g:34','34',1,'Other group','other group',NULL,NULL,3,1),
+                   ('11','d:33','33',0,'Synthetic friend','synthetic friend',1,0,NULL,1);"
+        ).unwrap();
+        let (client, reference, content) = dispatch_photo_forward_to(&mut store, "g:33");
+        // An own-photo push for a direct thread with the same remote ID cannot
+        // acknowledge a group delivery, even with the exact resource/reference.
+        assert!(receive_echo(&mut store, client, &reference, content).is_err());
+        drop(store);
+        let mut store = MessageStore::open(&path).unwrap();
+        store.replace_live_privacy("11", &[], None).unwrap();
+        store.recover_photo_forwards("11").unwrap();
+        let state: String = store
+            .conn
+            .query_row(
+                "SELECT state FROM photo_forward_outbox WHERE account_id='11' AND client_id=?1",
+                [client.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "unknown");
+        assert!(store
+            .reserve_photo_forward("11", "d:22", "900", "g:33", 3000)
+            .is_err());
+        let (direct, _) = store
+            .reserve_photo_forward("11", "d:22", "900", "d:33", 3000)
+            .unwrap();
+        assert_ne!(direct, client);
+        store.fail_photo_forward("11", direct, false).unwrap();
+        let (other, _) = store
+            .reserve_photo_forward("11", "d:22", "900", "g:34", 3001)
+            .unwrap();
+        store.fail_photo_forward("11", other, false).unwrap();
+        let ack = crate::protocol::messaging::SendAck {
+            server_id: "901".into(),
+            timestamp_ms: Some(2005),
+        };
+        assert!(store.record_photo_forward_ack("77", client, &ack).is_err());
+        store.record_photo_forward_ack("11", client, &ack).unwrap();
+        let (sent, conversation) = store.accept_photo_forward("11", client).unwrap();
+        assert_eq!(sent.thread_id, "g:33");
+        assert_eq!(conversation.title, "Synthetic group");
+        assert!(store.message_media("11", "d:33", "901").unwrap().is_none());
+        assert!(store.message_media("11", "g:33", "901").unwrap().is_some());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn prepared_group_photo_is_revoked_by_hidden_encryption_size_or_unknown_privacy() {
+        for invalidate in [
+            "INSERT INTO temp.live_hidden(account_id,thread_id) VALUES('11','g:33')",
+            "INSERT INTO e2ee_threads VALUES('11','g:33')",
+            "UPDATE directory_entries SET member_count=100 WHERE account_id='11' AND thread_id='g:33'",
+            "UPDATE directory_entries SET member_count=0 WHERE account_id='11' AND thread_id='g:33'",
+            "UPDATE temp.live_privacy SET ready=0 WHERE account_id='11'",
+        ] {
+            let mut store = MessageStore::in_memory().unwrap();
+            seed_photo_source(&mut store);
+            store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,member_count,observed_at_ms) VALUES('11','g:33','33',1,'Synthetic','synthetic',3,1)", []).unwrap();
+            let (client, _) = store.reserve_photo_forward("11", "d:22", "900", "g:33", 2000).unwrap();
+            store.photo_forward_valid("11", client).unwrap();
+            store.conn.execute(invalidate, []).unwrap();
+            assert!(store.photo_forward_valid("11", client).is_err(), "{invalidate}");
+        }
     }
 
     #[cfg(feature = "messaging")]

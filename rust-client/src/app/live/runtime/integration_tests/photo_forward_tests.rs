@@ -28,19 +28,43 @@ const OWN_ECHO_FILE_SIZE: u8 = 62;
 const LOST_ECHO_FILE_SIZE: u8 = 63;
 const LATE_ECHO_FILE_SIZE: u8 = 64;
 const OWN_ECHO_FILE_SIZE_STRING: u8 = 65;
+const GROUP_ACCEPT: u8 = 66;
+const GROUP_REJECT: u8 = 67;
+const GROUP_LOST_ACK: u8 = 68;
+const GROUP_WRONG_TARGET: u8 = 69;
+const GROUP_OWN_ECHO: u8 = 70;
+const GROUP_LOST_ECHO: u8 = 71;
+const GROUP_LOCKED: u8 = 72;
+const GROUP_LEFT: u8 = 73;
+const GROUP_LARGE: u8 = 74;
+const GROUP_E2EE: u8 = 75;
+const GROUP_VISIBILITY: u8 = 76;
+const GROUP_SOURCE_E2EE: u8 = 77;
+const GROUP_TTL: u8 = 78;
+const GROUP_LEFT_FINAL: u8 = 79;
+const GROUP_STALL_DOWNLOAD: u8 = 80;
+const GROUP_ROSTER_E2EE: u8 = 81;
+const GROUP_WRONG_ECHO: u8 = 82;
+const GROUP_ENRICHED_ECHO: u8 = 83;
+fn group_mode(mode: u8) -> bool {
+    (GROUP_ACCEPT..=GROUP_ENRICHED_ECHO).contains(&mode)
+}
 
 pub(super) fn declared_photo_size(mode: u8, uploaded: u64) -> u64 {
-    if mode == OWN_ECHO_FILE_SIZE_STRING {
+    if matches!(mode, OWN_ECHO_FILE_SIZE_STRING | GROUP_ENRICHED_ECHO) {
         uploaded + 17
     } else {
         uploaded
     }
 }
 pub(super) fn fixture_mode(mode: u8) -> bool {
-    (ACCEPT..=OWN_ECHO_FILE_SIZE_STRING).contains(&mode)
+    (ACCEPT..=GROUP_ENRICHED_ECHO).contains(&mode)
 }
 pub(super) fn eligibility_page(mode: u8, request: &Value) -> Option<Value> {
-    if !matches!(mode, SOURCE_E2EE_LATER_PAGE | SOURCE_PENDING_LATER_PAGE) {
+    if !matches!(
+        mode,
+        SOURCE_E2EE_LATER_PAGE | SOURCE_PENDING_LATER_PAGE | GROUP_SOURCE_E2EE
+    ) {
         return None;
     }
     let mut page =
@@ -50,7 +74,7 @@ pub(super) fn eligibility_page(mode: u8, request: &Value) -> Option<Value> {
         page["lastId"] = json!("100");
     } else {
         assert_eq!(request["lastId"], "100");
-        if mode == SOURCE_E2EE_LATER_PAGE {
+        if matches!(mode, SOURCE_E2EE_LATER_PAGE | GROUP_SOURCE_E2EE) {
             page["uids"] = json!(["33"]);
         } else {
             page["pendingUids"] = json!([{"uid":"33","deviceId":0,"ts":1760000000000_i64}]);
@@ -60,6 +84,9 @@ pub(super) fn eligibility_page(mode: u8, request: &Value) -> Option<Value> {
 }
 #[derive(Default)]
 pub(super) struct ForwardState {
+    group: AtomicBool,
+    roster_reads: AtomicUsize,
+    echo_metadata: Mutex<Option<Value>>,
     downloads: AtomicUsize,
     final_requests: Mutex<Vec<Value>>,
     source_bytes: OnceLock<Vec<u8>>,
@@ -125,7 +152,11 @@ pub(super) fn socket_page(state: &State, mode: u8) -> Option<Value> {
     let mut page = json!({"error_code":0,"data":{"msgs":[{"uidFrom":"11","idTo":"22","msgId":"901","cliMsgId":final_params["clientId"],"ts":1760000000003_i64,"ttl":0,"msgType":"chat.photo","reference":reference,"content":{"title":info["title"],"description":info["title"],"href":info["oriUrl"],"thumb":info["thumbUrl"],"params":{"width":info["width"],"height":info["height"],"hd":info["hdUrl"],"rawUrl":info["oriUrl"]}}}]}});
     if matches!(
         mode,
-        OWN_ECHO_FILE_SIZE | LOST_ECHO_FILE_SIZE | LATE_ECHO_FILE_SIZE | OWN_ECHO_FILE_SIZE_STRING
+        OWN_ECHO_FILE_SIZE
+            | LOST_ECHO_FILE_SIZE
+            | LATE_ECHO_FILE_SIZE
+            | OWN_ECHO_FILE_SIZE_STRING
+            | GROUP_ENRICHED_ECHO
     ) {
         let encoded_size: u64 = state
             .photo
@@ -138,7 +169,10 @@ pub(super) fn socket_page(state: &State, mode: u8) -> Option<Value> {
         page["data"]["msgs"][0]["content"]["params"]["fileSize"] =
             json!(declared_photo_size(mode, encoded_size));
     }
-    if matches!(mode, LATE_ECHO_FILE_SIZE | OWN_ECHO_FILE_SIZE_STRING) {
+    if matches!(
+        mode,
+        LATE_ECHO_FILE_SIZE | OWN_ECHO_FILE_SIZE_STRING | GROUP_ENRICHED_ECHO
+    ) {
         for name in ["width", "height"] {
             let value = page["data"]["msgs"][0]["content"]["params"][name]
                 .as_u64()
@@ -157,6 +191,23 @@ pub(super) fn socket_page(state: &State, mode: u8) -> Option<Value> {
     if mode == LATE_ECHO_FILE_SIZE {
         let sequence = f.echo_count.fetch_add(1, Ordering::SeqCst) + 1;
         page["data"]["msgs"].as_array_mut().unwrap().push(json!({"uidFrom":"33","idTo":"11","msgId":(9900+sequence).to_string(),"cliMsgId":(8800+sequence).to_string(),"ts":1760000000010_i64+sequence as i64,"ttl":0,"msgType":"webchat","content":"synthetic photo replay barrier"}));
+    }
+    if group_mode(mode) {
+        let rows = page["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("msgs")
+            .unwrap();
+        page["data"]["groupMsgs"] = rows;
+        if mode == GROUP_WRONG_ECHO {
+            page["data"]["groupMsgs"][0]["idTo"] = json!("44");
+        }
+        if mode == GROUP_ENRICHED_ECHO {
+            *f.echo_metadata.lock().unwrap() =
+                Some(page["data"]["groupMsgs"][0]["content"].clone());
+            let sequence = f.echo_count.fetch_add(1, Ordering::SeqCst) + 1;
+            page["data"]["groupMsgs"].as_array_mut().unwrap().push(json!({"uidFrom":"33","idTo":"22","msgId":(9900+sequence).to_string(),"cliMsgId":(8800+sequence).to_string(),"ts":1760000000010_i64+sequence as i64,"ttl":0,"msgType":"webchat","content":"synthetic enriched group replay barrier"}));
+        }
     }
     Some(page)
 }
@@ -187,7 +238,7 @@ pub(super) fn respond(
         assert!(!lower.contains("cookie:"));
         assert!(!lower.contains("authorization:"));
         state.photo_forward.downloads.fetch_add(1, Ordering::SeqCst);
-        if mode == STALL_DOWNLOAD {
+        if matches!(mode, STALL_DOWNLOAD | GROUP_STALL_DOWNLOAD) {
             state.photo_forward.stalled.store(true, Ordering::SeqCst);
             let deadline = std::time::Instant::now() + Duration::from_secs(6);
             while !state.photo_forward.release.load(Ordering::SeqCst)
@@ -219,13 +270,17 @@ pub(super) fn respond(
     }
     if !matches!(
         route,
-        "/api/conv/autodelete/getConvers" | "/api/message/forward"
+        "/api/conv/autodelete/getConvers"
+            | "/api/message/forward"
+            | "/api/group/forward"
+            | "/api/group/getgi/v2"
+            | "/api/group/getmg-v2"
     ) {
         return false;
     }
     let cipher =
         SessionCipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=").unwrap();
-    let form = if route.ends_with("getConvers") {
+    let form = if route.ends_with("getConvers") || route.ends_with("getgi/v2") {
         path.split_once('?').unwrap().1.as_bytes()
     } else {
         body
@@ -235,12 +290,45 @@ pub(super) fn respond(
         .unwrap()
         .1;
     let params: Value = serde_json::from_slice(&cipher.decrypt(&encoded).unwrap()).unwrap();
+    if route.ends_with("getgi/v2") {
+        assert!(headers.starts_with("GET "));
+        assert_eq!(params["grid"], "22");
+        response(
+            stream,
+            json!({"error_code":0,"data":{"groupId":"22","visibility":if mode==GROUP_VISIBILITY {1}else{0},"e2ee":mode==GROUP_E2EE}}),
+        );
+        return true;
+    }
+    if route.ends_with("getmg-v2") {
+        assert!(headers.starts_with("POST "));
+        assert_eq!(params, json!({"gridVerMap":"{\"22\":0}"}));
+        let read = state
+            .photo_forward
+            .roster_reads
+            .fetch_add(1, Ordering::SeqCst);
+        let left = mode == GROUP_LEFT || (mode == GROUP_LEFT_FINAL && read >= 2);
+        let members = if mode == GROUP_LARGE {
+            (11..111)
+                .map(|n| json!(format!("{n}_1")))
+                .collect::<Vec<_>>()
+        } else if left {
+            vec![json!("33_1"), json!("44_1")]
+        } else {
+            vec![json!("11_1"), json!("33_1")]
+        };
+        response(
+            stream,
+            json!({"error_code":0,"data":{"gridInfoMap":{"22":{"groupId":"22","type":1,"creatorId":"33","totalMember":members.len(),"memVerList":members,"adminIds":[],"e2ee":mode==GROUP_ROSTER_E2EE,"setting":{"lockSendMsg":mode==GROUP_LOCKED,"lockViewMember":false}}}}}),
+        );
+        return true;
+    }
     if route.ends_with("getConvers") {
         state.forward_ttl_reads.fetch_add(1, Ordering::SeqCst);
         assert_eq!(params, json!({}));
         let convers = match mode {
             SOURCE_TTL => json!([{"destId":"33","isGroup":false,"ttl":60000}]),
             TARGET_TTL => json!([{"destId":"22","isGroup":false,"ttl":60000}]),
+            GROUP_TTL => json!([{"destId":"22","isGroup":true,"ttl":60000}]),
             _ => json!([]),
         };
         response(stream, json!({"error_code":0,"data":{"convers":convers}}));
@@ -248,10 +336,17 @@ pub(super) fn respond(
     }
     assert!(headers.starts_with("POST "));
     assert_eq!(params["msgType"], 2);
-    assert_eq!(params["toId"], "22");
+    if group_mode(mode) {
+        assert_eq!(route, "/api/group/forward");
+        assert_eq!(params["grid"], "22");
+        assert_eq!(params["visibility"], 0);
+        assert!(params.get("toId").is_none() && params.get("imei").is_none());
+    } else {
+        assert_eq!(params["toId"], "22");
+        assert!(params.get("grid").is_none());
+    }
     assert_eq!(params["ttl"], 0);
     assert!(params.get("toIds").is_none());
-    assert!(params.get("grid").is_none());
     state
         .photo_forward
         .final_requests
@@ -273,6 +368,10 @@ pub(super) fn respond(
             | OWN_ECHO_FILE_SIZE
             | LOST_ECHO_FILE_SIZE
             | OWN_ECHO_FILE_SIZE_STRING
+            | GROUP_OWN_ECHO
+            | GROUP_LOST_ECHO
+            | GROUP_WRONG_ECHO
+            | GROUP_ENRICHED_ECHO
     ) {
         state.photo_forward.echo_ready.store(true, Ordering::SeqCst);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -286,11 +385,18 @@ pub(super) fn respond(
     }
     if matches!(
         mode,
-        LOST_ACK | LOST_WITH_ECHO | LOST_WITH_UNBOUND_ECHO | LOST_ECHO_FILE_SIZE
+        LOST_ACK
+            | LOST_WITH_ECHO
+            | LOST_WITH_UNBOUND_ECHO
+            | LOST_ECHO_FILE_SIZE
+            | GROUP_LOST_ACK
+            | GROUP_LOST_ECHO
+            | GROUP_WRONG_ECHO
+            | GROUP_ENRICHED_ECHO
     ) {
         return true;
     }
-    if mode == REJECT {
+    if matches!(mode, REJECT | GROUP_REJECT) {
         response(stream, json!({"error_code":1234,"data":{}}));
         return true;
     }
@@ -299,10 +405,15 @@ pub(super) fn respond(
     } else {
         params["clientId"].clone()
     };
-    response(
-        stream,
-        json!({"error_code":0,"data":{"msgId":"901","ts":1760000000003_i64,"clientId":client,"toId":"22"}}),
-    );
+    let mut ack =
+        json!({"error_code":0,"data":{"msgId":"901","ts":1760000000003_i64,"clientId":client}});
+    ack["data"][if group_mode(mode) { "grid" } else { "toId" }] =
+        json!(if mode == GROUP_WRONG_TARGET {
+            "44"
+        } else {
+            "22"
+        });
+    response(stream, ack);
     true
 }
 
@@ -335,9 +446,33 @@ fn seed_friend(f: &Fixture) {
         })
         .unwrap();
 }
+fn seed_group(f: &Fixture) {
+    f.state.photo_forward.group.store(true, Ordering::SeqCst);
+    let mut store = MessageStore::open(&f.profile.paths.data_dir.join("messages.sqlite")).unwrap();
+    store
+        .apply_directory_batch(&DirectoryBatch {
+            account_id: "11".into(),
+            entries: vec![crate::store::directory::DirectoryRecord {
+                remote_id: "22".into(),
+                is_group: true,
+                display_name: "Nhóm tổng hợp".into(),
+                avatar_url: None,
+                is_friend: None,
+                is_blocked: None,
+                member_count: Some(2),
+            }],
+            messages: vec![],
+            message_info: vec![],
+            message_media: vec![],
+            message_quotes: vec![],
+            observed_at_ms: now_ms(),
+        })
+        .unwrap();
+}
 async fn ready(events: &mut mpsc::Receiver<LiveEvent>, source_already_saved: bool) {
     tokio::time::timeout(Duration::from_secs(6), async {
         let (mut online, mut privacy, mut source) = (false, false, source_already_saved);
+        let mut provisional_revision = None;
         while !online || !privacy || !source {
             match events.recv().await.unwrap() {
                 LiveEvent::Connection {
@@ -345,9 +480,16 @@ async fn ready(events: &mut mpsc::Receiver<LiveEvent>, source_already_saved: boo
                     ..
                 } => online = true,
                 LiveEvent::PrivacyChanged {
-                    status: LivePrivacyStatus::Ready,
-                    ..
-                } => privacy = true,
+                    status, revision, ..
+                } => {
+                    // The first announcement contains remembered policy and is
+                    // explicitly unconfirmed, including when its status is Ready.
+                    if let Some(initial) = provisional_revision {
+                        privacy = status == LivePrivacyStatus::Ready && revision > initial;
+                    } else {
+                        provisional_revision = Some(revision);
+                    }
+                }
                 LiveEvent::Received { message, .. } if message.id == "910" => {
                     assert_eq!(message.thread_id, "d:33");
                     assert!(
@@ -365,11 +507,14 @@ async fn ready(events: &mut mpsc::Receiver<LiveEvent>, source_already_saved: boo
     .unwrap();
 }
 fn command(request_id: u64) -> LiveCommand {
+    command_to(request_id, "d:22")
+}
+fn command_to(request_id: u64, target: &str) -> LiveCommand {
     LiveCommand::ForwardPhoto {
         request_id,
         source_thread: "d:33".into(),
         source_message_id: "910".into(),
-        target_thread: "d:22".into(),
+        target_thread: target.into(),
     }
 }
 async fn terminal(
@@ -377,6 +522,11 @@ async fn terminal(
     request: u64,
     fixture: &Fixture,
 ) -> (PhotoForwardOutcome, Vec<crate::domain::Message>) {
+    let target = if fixture.state.photo_forward.group.load(Ordering::SeqCst) {
+        "g:22"
+    } else {
+        "d:22"
+    };
     let mut last_phase = None;
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         let mut accepted = Vec::new();
@@ -388,7 +538,7 @@ async fn terminal(
                     message,
                     ..
                 } if request_id == request => {
-                    assert_eq!(message.thread_id, "d:22");
+                    assert_eq!(message.thread_id, target);
                     assert!(message.reply_reference().is_none());
                     accepted.push(message);
                 }
@@ -405,7 +555,7 @@ async fn terminal(
                     last_phase = Some(phase);
                     assert_eq!(source_thread, "d:33");
                     assert_eq!(source_message_id, "910");
-                    assert_eq!(target_thread, "d:22");
+                    assert_eq!(target_thread, target);
                     assert!(uploaded <= total);
                 }
                 LiveEvent::PhotoForwardFinished {
@@ -418,7 +568,7 @@ async fn terminal(
                 } if request_id == request => {
                     assert_eq!(source_thread, "d:33");
                     assert_eq!(source_message_id, "910");
-                    assert_eq!(target_thread, "d:22");
+                    assert_eq!(target_thread, target);
                     return (outcome, accepted);
                 }
                 LiveEvent::Sent { .. } | LiveEvent::SendSettled { .. } => {
@@ -443,6 +593,369 @@ async fn wait_stalled(f: &Fixture) {
     .await
     .unwrap_or_else(|_| panic!("synthetic forward did not reach stall: downloads={}, upload_chunks={}, final_posts={}, metadata_pages={}, ttl_reads={}",
         f.state.photo_forward.downloads.load(Ordering::SeqCst), f.state.photo.uploads.lock().unwrap().len(), f.state.photo_forward.final_requests.lock().unwrap().len(), f.state.photo.eligibility_requests.load(Ordering::SeqCst), f.state.forward_ttl_reads.load(Ordering::SeqCst)));
+}
+
+#[tokio::test]
+async fn photo_forward_group_tls_receipts_own_push_and_unknown_restart_stay_scoped() {
+    for (mode, expected) in [
+        (GROUP_ACCEPT, PhotoForwardOutcome::Accepted),
+        (GROUP_REJECT, PhotoForwardOutcome::Rejected),
+        (GROUP_LOST_ACK, PhotoForwardOutcome::Unknown),
+        (GROUP_WRONG_TARGET, PhotoForwardOutcome::Unknown),
+        (GROUP_OWN_ECHO, PhotoForwardOutcome::Accepted),
+        (GROUP_LOST_ECHO, PhotoForwardOutcome::Accepted),
+        (GROUP_WRONG_ECHO, PhotoForwardOutcome::Unknown),
+    ] {
+        let f = Fixture::new(Reply::PhotoForward(mode));
+        seed_group(&f);
+        let (commands, rx) = mpsc::channel(16);
+        let (tx, mut events) = mpsc::channel(128);
+        let (stop, cancel) = watch::channel(false);
+        let task = tokio::spawn(run_with_transports(
+            f.profile.clone(),
+            f.photo_session(false),
+            rx,
+            tx,
+            Arc::new(|| {}),
+            cancel,
+            f.transports(),
+        ));
+        ready(&mut events, false).await;
+        commands.send(command_to(920, "g:22")).await.unwrap();
+        let (outcome, accepted) = terminal(&mut events, 920, &f).await;
+        assert_eq!(outcome, expected, "group mode {mode}");
+        assert_eq!(
+            accepted.len(),
+            usize::from(expected == PhotoForwardOutcome::Accepted)
+        );
+        assert_eq!(f.state.photo_forward.downloads.load(Ordering::SeqCst), 1);
+        assert_eq!(f.state.photo_forward.roster_reads.load(Ordering::SeqCst), 3);
+        assert_eq!(f.state.photo.eligibility_requests.load(Ordering::SeqCst), 3);
+        let uploads = f.state.photo.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].0["grid"], "22");
+        assert!(uploads[0].0.get("toId").is_none() && uploads[0].0.get("toid").is_none());
+        assert_eq!(
+            f.state.photo_forward.final_requests.lock().unwrap().len(),
+            1
+        );
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        let db =
+            rusqlite::Connection::open(f.profile.paths.data_dir.join("messages.sqlite")).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT state FROM photo_forward_outbox WHERE thread_id='g:22'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            state,
+            match expected {
+                PhotoForwardOutcome::Accepted => "accepted",
+                PhotoForwardOutcome::Rejected => "rejected",
+                _ => "unknown",
+            }
+        );
+        let wrong_direct:i64=db.query_row("SELECT count(*) FROM messages WHERE account_id='11' AND thread_id='d:22' AND message_id='901'",[],|r|r.get(0)).unwrap();
+        assert_eq!(
+            wrong_direct, 0,
+            "group acknowledgement crossed direct ID namespace"
+        );
+        let canonical:i64=db.query_row("SELECT count(*) FROM messages WHERE account_id='11' AND thread_id='g:22' AND message_id='901'",[],|r|r.get(0)).unwrap();
+        assert_eq!(
+            canonical,
+            i64::from(expected == PhotoForwardOutcome::Accepted)
+        );
+        drop(db);
+        if expected == PhotoForwardOutcome::Unknown {
+            let (commands, rx) = mpsc::channel(16);
+            let (tx, mut events) = mpsc::channel(128);
+            let (stop, cancel) = watch::channel(false);
+            let task = tokio::spawn(run_with_transports(
+                f.profile.clone(),
+                f.photo_session(false),
+                rx,
+                tx,
+                Arc::new(|| {}),
+                cancel,
+                f.transports(),
+            ));
+            ready(&mut events, true).await;
+            commands.send(command_to(921, "g:22")).await.unwrap();
+            assert_eq!(
+                terminal(&mut events, 921, &f).await.0,
+                PhotoForwardOutcome::Unavailable
+            );
+            assert_eq!(f.state.photo_forward.downloads.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                f.state.photo_forward.final_requests.lock().unwrap().len(),
+                1
+            );
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn photo_forward_group_tls_fresh_roster_legacy_ttl_and_final_membership_are_required() {
+    for mode in [
+        GROUP_LOCKED,
+        GROUP_LEFT,
+        GROUP_LARGE,
+        GROUP_E2EE,
+        GROUP_VISIBILITY,
+        GROUP_SOURCE_E2EE,
+        GROUP_TTL,
+        GROUP_LEFT_FINAL,
+        GROUP_ROSTER_E2EE,
+    ] {
+        let f = Fixture::new(Reply::PhotoForward(mode));
+        seed_group(&f);
+        let (commands, rx) = mpsc::channel(16);
+        let (tx, mut events) = mpsc::channel(128);
+        let (stop, cancel) = watch::channel(false);
+        let task = tokio::spawn(run_with_transports(
+            f.profile.clone(),
+            f.photo_session(false),
+            rx,
+            tx,
+            Arc::new(|| {}),
+            cancel,
+            f.transports(),
+        ));
+        ready(&mut events, false).await;
+        commands.send(command_to(922, "g:22")).await.unwrap();
+        assert_eq!(
+            terminal(&mut events, 922, &f).await.0,
+            PhotoForwardOutcome::Unavailable,
+            "group refusal mode {mode}"
+        );
+        assert!(f
+            .state
+            .photo_forward
+            .final_requests
+            .lock()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            f.state.photo_forward.downloads.load(Ordering::SeqCst),
+            usize::from(mode == GROUP_LEFT_FINAL)
+        );
+        if mode == GROUP_LEFT_FINAL {
+            assert_eq!(f.state.photo.uploads.lock().unwrap().len(), 1);
+            assert_eq!(f.state.photo_forward.roster_reads.load(Ordering::SeqCst), 3);
+        } else {
+            assert!(f.state.photo.uploads.lock().unwrap().is_empty());
+        }
+        if mode == GROUP_SOURCE_E2EE {
+            assert_eq!(
+                f.state.photo.eligibility_requests.load(Ordering::SeqCst),
+                2,
+                "the entire paginated source snapshot must be checked"
+            );
+        }
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn photo_forward_group_tls_cancel_requires_group_namespace_and_exact_source_scope() {
+    let f = Fixture::new(Reply::PhotoForward(GROUP_STALL_DOWNLOAD));
+    seed_group(&f);
+    let (commands, rx) = mpsc::channel(16);
+    let (tx, mut events) = mpsc::channel(128);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_with_transports(
+        f.profile.clone(),
+        f.photo_session(false),
+        rx,
+        tx,
+        Arc::new(|| {}),
+        cancel,
+        f.transports(),
+    ));
+    ready(&mut events, false).await;
+    commands.send(command_to(923, "g:22")).await.unwrap();
+    wait_stalled(&f).await;
+    // Same remote ID in the direct namespace is a different destination.
+    commands
+        .send(LiveCommand::CancelPhotoForward {
+            request_id: 923,
+            source_thread: "d:33".into(),
+            source_message_id: "910".into(),
+            target_thread: "d:22".into(),
+        })
+        .await
+        .unwrap();
+    commands
+        .send(LiveCommand::Load {
+            generation: 992,
+            thread: "d:22".into(),
+            before: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match events.recv().await.unwrap() {
+                LiveEvent::Page {
+                    generation: 992, ..
+                } => break,
+                LiveEvent::PhotoForwardFinished {
+                    request_id: 923, ..
+                } => panic!("direct cancel crossed group scope"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    commands
+        .send(LiveCommand::CancelPhotoForward {
+            request_id: 923,
+            source_thread: "d:33".into(),
+            source_message_id: "910".into(),
+            target_thread: "g:22".into(),
+        })
+        .await
+        .unwrap();
+    f.state.photo_forward.release.store(true, Ordering::SeqCst);
+    assert_eq!(
+        terminal(&mut events, 923, &f).await.0,
+        PhotoForwardOutcome::Cancelled
+    );
+    assert!(f.state.photo.uploads.lock().unwrap().is_empty());
+    assert!(f
+        .state
+        .photo_forward
+        .final_requests
+        .lock()
+        .unwrap()
+        .is_empty());
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn photo_forward_group_tls_enriched_lost_http_echo_survives_replay_and_reopen() {
+    let f = Fixture::new(Reply::PhotoForward(GROUP_ENRICHED_ECHO));
+    seed_group(&f);
+    let (commands, rx) = mpsc::channel(16);
+    let (tx, mut events) = mpsc::channel(128);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_with_transports(
+        f.profile.clone(),
+        f.photo_session(false),
+        rx,
+        tx,
+        Arc::new(|| {}),
+        cancel,
+        f.transports(),
+    ));
+    ready(&mut events, false).await;
+    commands.send(command_to(924, "g:22")).await.unwrap();
+    assert_eq!(
+        terminal(&mut events, 924, &f).await.0,
+        PhotoForwardOutcome::Accepted
+    );
+    let expected = f
+        .state
+        .photo_forward
+        .echo_metadata
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert!(expected["params"].is_string());
+    assert!(photo_parameters(&expected)["width"].is_string());
+    let bytes: u64 = f
+        .state
+        .photo
+        .uploads
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum();
+    assert_eq!(photo_parameters(&expected)["fileSize"], bytes + 17);
+    // A later identical authenticated push must preserve exactly the server's
+    // representation, not replace it with reconstructed numeric parameters.
+    f.state
+        .photo_forward
+        .echo_ready
+        .store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            match events.recv().await.unwrap() {
+                LiveEvent::Received { message, .. }
+                    if message.id == "9902" && message.thread_id == "g:22" =>
+                {
+                    break
+                }
+                LiveEvent::Fault { error, .. } => panic!("group replay: {error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    let read_raw = || {
+        let db =
+            rusqlite::Connection::open(f.profile.paths.data_dir.join("messages.sqlite")).unwrap();
+        let raw:String=db.query_row("SELECT metadata FROM message_media WHERE account_id='11' AND thread_id='g:22' AND message_id='901'",[],|r|r.get(0)).unwrap();
+        serde_json::from_str::<Value>(&raw).unwrap()
+    };
+    assert_eq!(read_raw(), expected);
+    let (commands, rx) = mpsc::channel(16);
+    let (tx, mut events) = mpsc::channel(128);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_with_transports(
+        f.profile.clone(),
+        f.photo_session(false),
+        rx,
+        tx,
+        Arc::new(|| {}),
+        cancel,
+        f.transports(),
+    ));
+    ready(&mut events, true).await;
+    commands
+        .send(LiveCommand::Load {
+            generation: 993,
+            thread: "g:22".into(),
+            before: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                LiveEvent::Page {
+                    generation: 993,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert_eq!(read_raw(), expected);
+    assert_eq!(f.state.photo_forward.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.state.photo_forward.final_requests.lock().unwrap().len(),
+        1
+    );
 }
 
 #[tokio::test]

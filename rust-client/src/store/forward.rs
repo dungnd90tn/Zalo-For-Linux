@@ -522,8 +522,20 @@ mod live {
             query: &str,
         ) -> Result<Vec<ForwardTarget>> {
             source(&self.conn, account, source_thread, source_id)?;
+            self.cached_forward_targets(account, query)
+        }
+
+        /// Cached candidates only; dispatch still requires destination checks
+        /// and fresh group membership/permission proof from the live worker.
+        pub(crate) fn cached_forward_targets(
+            &self,
+            account: &str,
+            query: &str,
+        ) -> Result<Vec<ForwardTarget>> {
             ensure!(
-                query.chars().count() <= 128 && !query.chars().any(char::is_control),
+                valid_source_id(account)
+                    && query.chars().count() <= 128
+                    && !query.chars().any(char::is_control),
                 FailureReason::Validation
             );
             let folded = crate::domain::fold_search(query);

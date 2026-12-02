@@ -59,7 +59,8 @@ const Api = vm.runInNewContext('(class {' + section('static transformForwardMess
     r: {...wireConstants, GROUPID_PREFIX: groupPrefix},
     D: {a: {getZaloClientID: () => 'synthetic-device'}},
     N: {a: {getVisibility: () => 0}},
-    i: {default: {encodeAES: text => text, getFwAdditionalParams: RefHelper.getFwAdditionalParams}},
+    i: {default: {encodeAES: text => text, getFwAdditionalParams: RefHelper.getFwAdditionalParams,
+        getGroupIdFromConversationId: id => id.slice(groupPrefix.length)}},
     _: {a: {FILE: 'file'}}, s: {default: {}}, zconsole: {zsymb: () => {}},
 });
 Api._getCommonParams = () => 'zpw_ver=681&zpw_type=24';
@@ -99,11 +100,53 @@ assert.equal(wire.payload.toId, '33');
 assert.equal(wire.payload.ttl, 0);
 const info = JSON.parse(wire.payload.msgInfo);
 assert.equal(info.reference, RefHelper.getFwAdditionalParams(additional));
-const output = JSON.stringify({
-    provenance: 'Exact source createContentForward ordinary photo reupload branch and single FILE forward request/reference builders, synthetic IDs/URLs and identity AES. Does not witness production ACKs or CDN lifecycle.',
-    original, upload, prepared: result, wire,
-}, null, 2) + '\n';
-const destination = path.join(__dirname, 'photo_forward.json');
-if (process.argv.includes('--write')) fs.writeFileSync(destination, output);
-else assert.equal(fs.readFileSync(destination, 'utf8'), output);
-console.log('Original ordinary photo reupload forward oracle: 1 direct case');
+const groupWire = Api.forwardMessage(groupPrefix + '44', wireConstants.MSGTYPE_FORWARD_PHOTO,
+    result.content, '7001', null, null, additional);
+assert.equal(groupWire.endpoint.path, '/api/group/forward');
+assert.equal(groupWire.endpoint.domainType, 'file');
+assert.equal(groupWire.payload.grid, '44');
+assert.equal(groupWire.payload.visibility, 0);
+assert.equal(groupWire.payload.toId, undefined);
+assert.equal(groupWire.payload.imei, undefined);
+assert.equal(groupWire.metric, 11818);
+assert.equal(groupWire.payload.msgInfo, wire.payload.msgInfo);
+assert.equal(groupWire.payload.decorLog, wire.payload.decorLog);
+
+// The original ordinary wrapper passes the decrypted inner data through unchanged.
+// Synthetic inputs establish this reader contract, never a real server ACK shape.
+const responseModule = section('kCOK: function(', 'kCjk: function(');
+const unwrap = vm.runInNewContext('(' + responseModule.slice(responseModule.indexOf('const r = ') + 10,
+    responseModule.lastIndexOf('}))') + 3).trim() + ')', {
+    s: {default: {decodeAES: value => value, logCoreError: () => {}}},
+    a: {ERR_KICK_OUT: -999}, i: {a: {}}, o: {},
+});
+const Controller = vm.runInNewContext('(class {' + section('apiForwardMessage(e, t, n, a, s, o, l) {',
+    'forwardMessage(t, n, a, o = 0') + '})', {
+    Ye: {a: {instance: () => ({isOnE2ee: () => false})}},
+    r: {default: {forwardMessage: () => Promise.resolve(Controller.response)}},
+    ie: {a: unwrap}, R: {default: {retryConfig: {enable_add_missing_retry: false}}},
+});
+async function main() {
+    const ordinaryResponses = [];
+    for (const [name, data] of [
+        ['ordinary_group_msg_id', {msgId: '9901', ts: 1700000001000, clientId: '7001', grid: '44'}],
+        ['ordinary_group_no_recipient_echo', {msgId: '9901', ts: 1700000001000}],
+        ['e2ee_id_not_normalized_by_ordinary_reader', {minGlobalMsgId: '9901', ts: 1700000001000}],
+    ]) {
+        Controller.response = {status: 200, data: {error_code: 0,
+            data: JSON.stringify({error_code: 0, data})}};
+        const decoded = await new Controller().apiForwardMessage(groupPrefix + '44',
+            wireConstants.MSGTYPE_FORWARD_PHOTO, result.content, '7001', null, null, additional);
+        assert.deepEqual(JSON.parse(JSON.stringify(decoded)), data);
+        ordinaryResponses.push({name, data: decoded});
+    }
+    const output = JSON.stringify({
+        provenance: 'Exact source createContentForward ordinary photo reupload, direct/group single FILE forward request/reference builders and apiForwardMessage/kCOK ordinary response unwrap, synthetic IDs/URLs/receipts and identity AES. Receipts prove unchanged inner-data reader behavior, not production ACK shape or CDN lifecycle; native separately requires ordinary msgId, positive ts and matching optional recipient/client echoes.',
+        original, upload, prepared: result, wire, groupWire, ordinaryResponses,
+    }, null, 2) + '\n';
+    const destination = path.join(__dirname, 'photo_forward.json');
+    if (process.argv.includes('--write')) fs.writeFileSync(destination, output);
+    else assert.equal(fs.readFileSync(destination, 'utf8'), output);
+    console.log('Original ordinary photo reupload forward oracle: direct + group, 3 response-reader cases');
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

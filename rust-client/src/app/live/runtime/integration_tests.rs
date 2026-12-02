@@ -6560,13 +6560,27 @@ async fn actual_forward_dispatch_uses_ttl_proof_and_retains_unknown_across_resta
                 fixture.transports(),
             ));
             tokio::time::timeout(Duration::from_secs(5), async {
-                let (mut online, mut source) = (false, run > 0);
-                while !online || !source {
+                let (mut online, mut source, mut privacy_ready) = (false, run > 0, false);
+                let mut provisional_revision = None;
+                while !online || !source || !privacy_ready {
                     match incoming.recv().await.unwrap() {
                         LiveEvent::Connection {
                             state: LiveConnection::Online,
                             ..
                         } => online = true,
+                        LiveEvent::PrivacyChanged {
+                            revision, status, ..
+                        } => {
+                            // Startup announces the remembered policy as Ready
+                            // while still unconfirmed. Wait for the later revision
+                            // published by the authenticated privacy snapshot.
+                            if let Some(initial) = provisional_revision {
+                                privacy_ready =
+                                    status == LivePrivacyStatus::Ready && revision > initial;
+                            } else {
+                                provisional_revision = Some(revision);
+                            }
+                        }
                         LiveEvent::Received { message, .. } if message.id == "910" => source = true,
                         _ => {}
                     }

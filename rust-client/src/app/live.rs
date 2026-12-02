@@ -1630,10 +1630,12 @@ impl LiveWorker {
                 target_thread,
             } => {
                 *request_id > 0
-                    && source_thread.starts_with("d:")
-                    && target_thread.starts_with("d:")
-                    && Target::from_thread(source_thread).is_ok_and(|t| t.remote_id != self.account)
-                    && Target::from_thread(target_thread).is_ok_and(|t| t.remote_id != self.account)
+                    && Target::from_thread(source_thread).is_ok_and(|target| {
+                        target.kind == ThreadKind::Direct && target.remote_id != self.account
+                    })
+                    && Target::from_thread(target_thread).is_ok_and(|target| {
+                        target.kind == ThreadKind::Group || target.remote_id != self.account
+                    })
                     && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
             }
             LiveCommand::ForwardTargets {
@@ -3015,6 +3017,90 @@ mod tests {
             LiveCommand::ResolveAvatars { generation: 5, .. }
         ));
     }
+
+    #[test]
+    fn photo_forward_submit_enqueues_group_and_direct_routes_without_relaxing_source_identity() {
+        let command = |cancel, request_id, source: &str, message: &str, target: &str| {
+            if cancel {
+                LiveCommand::CancelPhotoForward {
+                    request_id,
+                    source_thread: source.into(),
+                    source_message_id: message.into(),
+                    target_thread: target.into(),
+                }
+            } else {
+                LiveCommand::ForwardPhoto {
+                    request_id,
+                    source_thread: source.into(),
+                    source_message_id: message.into(),
+                    target_thread: target.into(),
+                }
+            }
+        };
+        let request = (1u64 << 62) | 7;
+        for account in ["11", "44"] {
+            let (worker, mut commands, _events) = LiveWorker::presentation_fixture(account);
+            let direct_self = format!("d:{account}");
+            let group_with_account_id = format!("g:{account}");
+            for cancel in [false, true] {
+                // Group IDs have their own namespace: a group whose numeric ID
+                // matches the account is not a direct conversation with self.
+                for target in ["d:33", "g:33", group_with_account_id.as_str()] {
+                    worker
+                        .submit(command(cancel, request, "d:22", "901", target))
+                        .unwrap();
+                    match (cancel, commands.try_recv().unwrap()) {
+                        (
+                            false,
+                            LiveCommand::ForwardPhoto {
+                                request_id,
+                                source_thread,
+                                source_message_id,
+                                target_thread,
+                            },
+                        )
+                        | (
+                            true,
+                            LiveCommand::CancelPhotoForward {
+                                request_id,
+                                source_thread,
+                                source_message_id,
+                                target_thread,
+                            },
+                        ) => assert_eq!(
+                            (
+                                request_id,
+                                source_thread.as_str(),
+                                source_message_id.as_str(),
+                                target_thread.as_str(),
+                            ),
+                            (request, "d:22", "901", target),
+                        ),
+                        other => panic!("photo forwarding changed route or scope: {other:?}"),
+                    }
+                }
+                for (id, source, message, target) in [
+                    (0, "d:22", "901", "g:33"),
+                    (request, "g:22", "901", "g:33"),
+                    (request, direct_self.as_str(), "901", "g:33"),
+                    (request, "d:22", "901", direct_self.as_str()),
+                    (request, "d:22", "901", "33"),
+                    (request, "d:22", "901", "g:0"),
+                    (request, "d:22", "901", "g:invalid"),
+                    (request, "d:0", "901", "g:33"),
+                    (request, "d:22", "invalid", "g:33"),
+                ] {
+                    assert_eq!(
+                        worker.submit(command(cancel, id, source, message, target)),
+                        Err(SubmitError::Invalid),
+                        "account={account}, cancel={cancel}, source={source}, target={target}",
+                    );
+                    assert!(commands.try_recv().is_err());
+                }
+            }
+        }
+    }
+
     #[test]
     fn wrong_account_and_older_page_events_do_not_mutate_selected_pane() {
         let mut m = Model {

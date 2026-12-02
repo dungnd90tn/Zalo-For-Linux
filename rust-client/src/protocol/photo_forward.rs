@@ -1,4 +1,4 @@
-//! One ordinary direct-photo reupload followed by the FILE single-forward request.
+//! One ordinary direct-source photo reupload followed by the FILE single-forward request.
 use super::{
     client::ClientType,
     forward::ForwardReference,
@@ -11,14 +11,18 @@ use serde_json::{json, Value};
 use url::Url;
 const MAX_CLIENT_ID: u64 = 9_007_199_254_740_991;
 pub(crate) const PATH: &str = "/api/message/forward";
+pub(crate) const GROUP_PATH: &str = "/api/group/forward";
 
-pub(crate) fn endpoint(root: &str, client: ClientType) -> Result<Url, WireError> {
+pub(crate) fn endpoint(root: &str, kind: ThreadKind, client: ClientType) -> Result<Url, WireError> {
     let mut url = Url::parse(root).map_err(|_| WireError::Invalid)?;
     messaging::validate_origin(&url, "https")?;
     if !client.supports_native_session() {
         return Err(WireError::Unsupported);
     }
-    url.set_path(PATH);
+    url.set_path(match kind {
+        ThreadKind::Direct => PATH,
+        ThreadKind::Group => GROUP_PATH,
+    });
     url.query_pairs_mut()
         .append_pair("zpw_ver", messaging::API_VERSION)
         .append_pair("zpw_type", client.api_type());
@@ -35,13 +39,19 @@ pub(crate) fn parameters(
     height: u32,
     urls: &PhotoUrls,
     reference: &ForwardReference,
+    visibility: Option<u64>,
 ) -> Result<Value, WireError> {
-    if target.kind != ThreadKind::Direct {
+    // A group caller must supply the freshly verified ordinary visibility.
+    // Community/broadcast modes and an inferred/missing group proof are refused.
+    if !matches!(
+        (target.kind, visibility),
+        (ThreadKind::Direct, None) | (ThreadKind::Group, Some(0))
+    ) {
         return Err(WireError::Unsupported);
     }
     numeric_id(&target.remote_id)?;
     if !(1..=MAX_CLIENT_ID).contains(&client_id)
-        || imei.is_empty()
+        || (target.kind == ThreadKind::Direct && imei.is_empty())
         || imei.len() > 256
         || title.len() > MAX_TEXT_BYTES
         || title.chars().any(|c| matches!(c, '\0'..='\u{7}'))
@@ -72,11 +82,19 @@ pub(crate) fn parameters(
     let info = json!({"title":title,"oriUrl":urls.org,"normalUrl":urls.org,"thumbUrl":urls.thumb,
         "hdUrl":urls.org,"width":width,"height":height,"jcp":json!({"convertible":"jxl"}).to_string(),
         "reference":wire_ref.to_string()});
-    Ok(
-        json!({"toId":target.remote_id,"imei":imei,"ttl":0,"msgType":2,
+    let mut params = match target.kind {
+        ThreadKind::Direct => json!({"toId":target.remote_id,"imei":imei}),
+        ThreadKind::Group => json!({"grid":target.remote_id,"visibility":visibility}),
+    };
+    params.as_object_mut().ok_or(WireError::Invalid)?.extend(
+        json!({"ttl":0,"msgType":2,
         "clientId":client_id.to_string(),"msgInfo":info.to_string(),
-        "decorLog":json!({"fw":{"pmsg":log,"rmsg":log,"fwLvl":1}}).to_string()}),
-    )
+        "decorLog":json!({"fw":{"pmsg":log,"rmsg":log,"fwLvl":1}}).to_string()})
+        .as_object()
+        .ok_or(WireError::Invalid)?
+        .clone(),
+    );
+    Ok(params)
 }
 
 /// Canonical media uses the same fresh primary URL as the forward request.
@@ -129,13 +147,28 @@ pub(crate) fn validate_stored(
     let urls = PhotoUrls::from_value(
         &json!({"org":get("oriUrl")?,"thumb":get("thumbUrl")?,"hd":get("hdUrl")?}),
     )?;
-    let imei = stored
-        .get("imei")
-        .and_then(Value::as_str)
-        .ok_or(WireError::Invalid)?;
+    let (imei, visibility) = match target.kind {
+        ThreadKind::Direct => (
+            stored
+                .get("imei")
+                .and_then(Value::as_str)
+                .ok_or(WireError::Invalid)?,
+            None,
+        ),
+        ThreadKind::Group => (
+            "",
+            Some(
+                stored
+                    .get("visibility")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v == 0)
+                    .ok_or(WireError::Unsupported)?,
+            ),
+        ),
+    };
     if *stored
         != parameters(
-            target, client_id, imei, title, width, height, &urls, reference,
+            target, client_id, imei, title, width, height, &urls, reference, visibility,
         )?
         || media.kind() != MediaKind::Photo
         || media.as_json() != content(title, width, height, &urls)?.as_json()
@@ -147,7 +180,7 @@ pub(crate) fn validate_stored(
 
 /// An authenticated ordinary receipt, not the mforward result array or E2EE ACK.
 pub(crate) fn ack(payload: &Value, target: &Target, client_id: u64) -> Result<SendAck, WireError> {
-    if target.kind != ThreadKind::Direct || !(1..=MAX_CLIENT_ID).contains(&client_id) {
+    if !(1..=MAX_CLIENT_ID).contains(&client_id) {
         return Err(WireError::Invalid);
     }
     numeric_id(&target.remote_id)?;
@@ -157,7 +190,6 @@ pub(crate) fn ack(payload: &Value, target: &Target, client_id: u64) -> Result<Se
         .and_then(Value::as_object)
         .ok_or(WireError::Invalid)?;
     if [
-        "grid",
         "grids",
         "toIds",
         "success",
@@ -180,8 +212,22 @@ pub(crate) fn ack(payload: &Value, target: &Target, client_id: u64) -> Result<Se
             }
         }
     }
-    for name in ["toId", "toid", "toUid", "idTo"] {
-        if let Some(value) = data.get(name) {
+    let recipient_names: &[&str] = match target.kind {
+        ThreadKind::Direct => &["toId", "toid", "toUid", "idTo"],
+        ThreadKind::Group => &["grid"],
+    };
+    let wrong_kind_names: &[&str] = match target.kind {
+        ThreadKind::Direct => &["grid"],
+        ThreadKind::Group => &["toId", "toid", "toUid", "idTo"],
+    };
+    if wrong_kind_names
+        .iter()
+        .any(|name| data.get(*name).is_some_and(|v| !v.is_null()))
+    {
+        return Err(WireError::Invalid);
+    }
+    for name in recipient_names {
+        if let Some(value) = data.get(*name) {
             if id_string(value)? != target.remote_id {
                 return Err(WireError::Invalid);
             }
@@ -256,15 +302,20 @@ mod tests {
             400,
             &urls,
             &reference,
+            None,
         )
         .unwrap();
         assert_eq!(expand(params), expand(fixture["wire"]["payload"].clone()));
         assert_eq!(fixture["wire"]["endpoint"]["path"], PATH);
         assert_eq!(fixture["wire"]["endpoint"]["domainType"], "file");
         assert_eq!(
-            endpoint("https://wpa.zaloapp.com", ClientType::PcLinux24)
-                .unwrap()
-                .as_str(),
+            endpoint(
+                "https://wpa.zaloapp.com",
+                ThreadKind::Direct,
+                ClientType::PcLinux24
+            )
+            .unwrap()
+            .as_str(),
             "https://wpa.zaloapp.com/api/message/forward?zpw_ver=681&zpw_type=24"
         );
         // Photo support never changes the text-only reference constructor.
@@ -276,7 +327,7 @@ mod tests {
         let urls=PhotoUrls::from_value(&json!({"org":"https://synthetic.zdn.vn/fresh.jpg","thumb":"https://synthetic.zdn.vn/fresh-thumb.jpg","hd":"https://synthetic.zdn.vn/fresh-hd.jpg"})).unwrap();
         let target = Target::new(ThreadKind::Direct, "33").unwrap();
         let params = parameters(
-            &target, 7001, "device", "caption", 60, 40, &urls, &reference,
+            &target, 7001, "device", "caption", 60, 40, &urls, &reference, None,
         )
         .unwrap();
         let media = content("caption", 60, 40, &urls).unwrap();
@@ -310,6 +361,150 @@ mod tests {
             &content("different", 60, 40, &urls).unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn group_matches_source_route_requires_explicit_ordinary_visibility_and_binds_stored_intent() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/messaging/photo_forward.json"
+        ))
+        .unwrap();
+        let reference = ForwardReference::from_photo_source(&original()).unwrap();
+        let urls = PhotoUrls::from_value(&json!({
+            "org":fixture["upload"]["urlRes"]["fileAsync"]["rawUrl"],
+            "thumb":fixture["upload"]["urlRes"]["fileAsync"]["thumbUrl"],
+            "hd":fixture["upload"]["urlRes"]["fileAsync"]["hdUrl"],
+        }))
+        .unwrap();
+        let target = Target::new(ThreadKind::Group, "44").unwrap();
+        let build = |visibility| {
+            parameters(
+                &target,
+                7001,
+                "synthetic-device",
+                "Chú thích tiếng Việt",
+                600,
+                400,
+                &urls,
+                &reference,
+                visibility,
+            )
+        };
+        let params = build(Some(0)).unwrap();
+        assert_eq!(
+            expand(params.clone()),
+            expand(fixture["groupWire"]["payload"].clone())
+        );
+        assert_eq!(fixture["groupWire"]["endpoint"]["path"], GROUP_PATH);
+        assert_eq!(
+            endpoint(
+                "https://wpa.zaloapp.com",
+                ThreadKind::Group,
+                ClientType::PcLinux24
+            )
+            .unwrap()
+            .as_str(),
+            "https://wpa.zaloapp.com/api/group/forward?zpw_ver=681&zpw_type=24"
+        );
+        assert!(params.get("imei").is_none());
+        assert!(params.get("toId").is_none());
+        for visibility in [None, Some(1), Some(2), Some(u64::MAX)] {
+            assert!(build(visibility).is_err());
+        }
+        let media = content("Chú thích tiếng Việt", 600, 400, &urls).unwrap();
+        validate_stored(&params, &target, 7001, &reference, &media).unwrap();
+        for index in 0..6 {
+            let mut bad = params.clone();
+            match index {
+                0 => bad["grid"] = json!("55"),
+                1 => bad["visibility"] = json!(1),
+                2 => {
+                    bad.as_object_mut().unwrap().remove("visibility");
+                }
+                3 => bad["visibility"] = json!("0"),
+                4 => bad["imei"] = json!("synthetic-device"),
+                _ => bad["toId"] = json!("44"),
+            }
+            assert!(
+                validate_stored(&bad, &target, 7001, &reference, &media).is_err(),
+                "{index}"
+            );
+        }
+        assert!(parameters(
+            &Target::new(ThreadKind::Direct, "33").unwrap(),
+            7001,
+            "device",
+            "caption",
+            60,
+            40,
+            &urls,
+            &reference,
+            Some(0)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn group_receipt_uses_ordinary_msg_id_and_refuses_cross_kind_or_uncorrelated_receipts() {
+        let target = Target::new(ThreadKind::Group, "44").unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/messaging/photo_forward.json"
+        ))
+        .unwrap();
+        for (index, response) in fixture["ordinaryResponses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                ack(
+                    &json!({"error_code":0,"data":response["data"]}),
+                    &target,
+                    7001
+                )
+                .is_ok(),
+                index < 2,
+                "{}",
+                response["name"]
+            );
+        }
+        let good = json!({"error_code":0,"data":{"msgId":"9901","ts":1700000001000_i64,
+            "clientId":"7001","grid":"44"}});
+        assert_eq!(ack(&good, &target, 7001).unwrap().server_id, "9901");
+        for (name, value) in [
+            ("grid", json!("55")),
+            ("grid", Value::Null),
+            ("toId", json!("44")),
+            ("toid", json!("44")),
+            ("toUid", json!("44")),
+            ("idTo", json!("44")),
+            ("clientId", json!("7002")),
+            ("cliMsgId", json!("7002")),
+            ("minGlobalMsgId", json!("9901")),
+            ("globalMsgId", json!("9901")),
+            ("messageId", json!("9901")),
+            ("id", json!("9901")),
+            ("grids", json!(["44"])),
+            ("success", json!([])),
+            ("failed", json!([])),
+            ("toIds", json!(["44"])),
+            ("msgId", Value::Null),
+            ("ts", json!(0)),
+        ] {
+            let mut bad = good.clone();
+            bad["data"][name] = value;
+            assert!(ack(&bad, &target, 7001).is_err(), "{name}");
+        }
+        // No recipient echo is required: the authenticated response is already
+        // bound to the one in-flight HTTP request. Explicit echoes must agree.
+        assert!(ack(
+            &json!({"error_code":0,"data":{"msgId":"9901","ts":1700000001000_i64}}),
+            &target,
+            7001
+        )
+        .is_ok());
+        assert!(ack(&good, &Target::new(ThreadKind::Direct, "44").unwrap(), 7001).is_err());
     }
 
     #[test]

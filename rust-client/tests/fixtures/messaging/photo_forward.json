@@ -1,5 +1,5 @@
 {
-  "provenance": "Exact source createContentForward ordinary photo reupload branch and single FILE forward request/reference builders, synthetic IDs/URLs and identity AES. Does not witness production ACKs or CDN lifecycle.",
+  "provenance": "Exact source createContentForward ordinary photo reupload, direct/group single FILE forward request/reference builders and apiForwardMessage/kCOK ordinary response unwrap, synthetic IDs/URLs/receipts and identity AES. Receipts prove unchanged inner-data reader behavior, not production ACK shape or CDN lifecycle; native separately requires ordinary msgId, positive ts and matching optional recipient/client echoes.",
   "original": {
     "msgId": "9001",
     "cliMsgId": "8001",
@@ -56,5 +56,48 @@
     },
     "metric": 11199,
     "clientId": "7001"
-  }
+  },
+  "groupWire": {
+    "endpoint": {
+      "domainType": "file",
+      "path": "/api/group/forward",
+      "query": "zpw_ver=681&zpw_type=24"
+    },
+    "payload": {
+      "grid": "44",
+      "visibility": 0,
+      "ttl": 0,
+      "msgType": 2,
+      "clientId": "7001",
+      "msgInfo": "{\"title\":\"Chú thích tiếng Việt\",\"oriUrl\":\"https://synthetic.zdn.vn/new-original.jpg\",\"normalUrl\":\"https://synthetic.zdn.vn/new-original.jpg\",\"thumbUrl\":\"https://synthetic.zdn.vn/new-thumb.jpg\",\"hdUrl\":\"https://synthetic.zdn.vn/new-original.jpg\",\"width\":600,\"height\":400,\"jcp\":\"{\\\"convertible\\\":\\\"jxl\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+      "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+    },
+    "metric": 11818,
+    "clientId": "7001"
+  },
+  "ordinaryResponses": [
+    {
+      "name": "ordinary_group_msg_id",
+      "data": {
+        "msgId": "9901",
+        "ts": 1700000001000,
+        "clientId": "7001",
+        "grid": "44"
+      }
+    },
+    {
+      "name": "ordinary_group_no_recipient_echo",
+      "data": {
+        "msgId": "9901",
+        "ts": 1700000001000
+      }
+    },
+    {
+      "name": "e2ee_id_not_normalized_by_ordinary_reader",
+      "data": {
+        "minGlobalMsgId": "9901",
+        "ts": 1700000001000
+      }
+    }
+  ]
 }

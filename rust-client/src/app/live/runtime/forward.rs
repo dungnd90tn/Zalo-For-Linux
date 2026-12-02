@@ -196,9 +196,10 @@ pub(super) enum ForwardDispatch {
     Unknown,
 }
 
-struct GroupProof {
+pub(super) struct GroupProof {
     request: group_roster::Request,
     roster: group_roster::Proof,
+    visibility: u64,
 }
 
 struct DispatchProof {
@@ -252,7 +253,11 @@ impl GroupProof {
         if visibility != 0 {
             return Err(WireError::Unsupported.into());
         }
-        Ok(Self { request, roster })
+        Ok(Self {
+            request,
+            roster,
+            visibility,
+        })
     }
 
     fn applies_destination(&self, account: &str, target: &Target) -> bool {
@@ -264,6 +269,48 @@ impl GroupProof {
         self.request.thread == source.thread_id()
             && self.roster.allows_forward_source(&self.request, account)
     }
+
+    pub(super) fn photo_visibility(
+        &self,
+        account: &str,
+        request: &ForwardRequest,
+        policy: &std::sync::RwLock<privacy::Projection>,
+    ) -> Result<u64> {
+        let target = Target::from_thread(&request.target_thread)?;
+        anyhow::ensure!(
+            normal_scope_revision(policy, request) == Some(self.request.privacy_revision)
+                && self.applies_destination(account, &target),
+            "Photo forwarding group proof expired"
+        );
+        Ok(self.visibility)
+    }
+}
+
+pub(super) async fn verify_photo_forward_group(
+    client: &reqwest::Client,
+    session: &VerifiedSession,
+    policy: &std::sync::RwLock<privacy::Projection>,
+    request: &ForwardRequest,
+) -> Result<Option<GroupProof>> {
+    let (_, target) = request.targets(session.account_id())?;
+    if target.kind != ThreadKind::Group {
+        return Ok(None);
+    }
+    let revision = normal_scope_revision(policy, request).ok_or(WireError::Unsupported)?;
+    let proof = GroupProof::verify(
+        client,
+        session,
+        policy,
+        &target,
+        group_roster::Request {
+            thread: target.thread_id(),
+            privacy_revision: revision,
+            after: None,
+        },
+    )
+    .await?;
+    proof.photo_visibility(session.account_id(), request, policy)?;
+    Ok(Some(proof))
 }
 
 struct PreparedDispatch {

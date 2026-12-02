@@ -370,7 +370,7 @@ impl Uploads {
         if frame.cmd != 563 {
             return Ok(());
         }
-        if let Some(source) = forward_source {
+        if let Some(source) = &forward_source {
             match wire::legacy_direct_allowed_detailed(
                 &frame.payload,
                 request_id,
@@ -385,10 +385,15 @@ impl Uploads {
                 }
             }
         }
+        let capability_target = if pending.target.kind == ThreadKind::Group {
+            forward_source.as_ref().unwrap_or(&pending.target)
+        } else {
+            &pending.target
+        };
         match wire::legacy_direct_allowed_detailed(
             &frame.payload,
             request_id,
-            &pending.target.remote_id,
+            &capability_target.remote_id,
         ) {
             Ok((true, Some(next)))
                 if *pages < 100
@@ -478,7 +483,8 @@ impl Uploads {
                 if !request
                     .targets(&events.account)
                     .is_ok_and(|(source, target)| {
-                        source.kind == ThreadKind::Direct && target.kind == ThreadKind::Direct
+                        source.kind == ThreadKind::Direct
+                            && matches!(target.kind, ThreadKind::Direct | ThreadKind::Group)
                     })
                     || super::forward::normal_scope_revision(&events.privacy, &request).is_none()
                     || session.config().photo_upload_route.is_none()
@@ -803,6 +809,7 @@ impl Uploads {
             requests_tx,
             cache.clone(),
             photo_cache.clone(),
+            events.privacy.clone(),
         ));
         self.running = Some(Running {
             photo_forward,
@@ -852,7 +859,11 @@ impl Uploads {
                     let target = Target::from_thread(&job.thread)?;
                     let mut probe_error = None;
                     let verification =
-                        match target.kind {
+                        match if job.photo_forward.is_some() {
+                            ThreadKind::Direct
+                        } else {
+                            target.kind
+                        } {
                             ThreadKind::Direct => {
                                 let c = connection
                                     .as_mut()
@@ -1281,6 +1292,7 @@ async fn run(
     requests: mpsc::Sender<Authorization>,
     cache: Arc<Mutex<ResourceCache>>,
     photo_cache: Arc<Mutex<ResourceCache<wire_photo::PhotoUrls>>>,
+    privacy: Arc<std::sync::RwLock<privacy::Projection>>,
 ) -> Outcome {
     let total = input.size();
     let photos = match input {
@@ -1295,6 +1307,7 @@ async fn run(
                 progress,
                 requests,
                 photo_cache,
+                privacy,
             )
             .await;
         }
