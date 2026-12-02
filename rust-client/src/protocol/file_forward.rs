@@ -34,7 +34,7 @@ impl FileSource {
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "title" | "description" | "href" | "params" | "thumb"
+                "title" | "description" | "href" | "params" | "thumb" | "fileId"
             )
         }) || ["description", "thumb"].iter().any(|name| {
             object
@@ -42,6 +42,12 @@ impl FileSource {
                 .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
         }) {
             return Err(WireError::Unsupported);
+        }
+        // The original FILE reupload builder never reads the top-level ID.
+        // Validate known metadata without copying that source-resource identity
+        // into the new resource. The source proof binds the complete raw object.
+        if let Some(id) = object.get("fileId") {
+            upload::file_id(id)?;
         }
         let name = object
             .get("title")
@@ -70,7 +76,7 @@ impl FileSource {
         if fields.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "fileSize" | "checksum" | "checksumSha" | "fileExt" | "fType" | "fdata"
+                "fileSize" | "checksum" | "checksumSha" | "fileExt" | "fType" | "fdata" | "fileId"
             )
         }) || fields.get("fType").is_some_and(|v| v.as_u64() != Some(1))
             || fields
@@ -81,6 +87,9 @@ impl FileSource {
                 .is_some_and(|v| v.as_str() != Some("{}"))
         {
             return Err(WireError::Unsupported);
+        }
+        if let Some(id) = fields.get("fileId") {
+            upload::file_id(id)?;
         }
         let size = bounded_size(fields.get("fileSize").ok_or(WireError::Unsupported)?)?;
         let checksum = fields
@@ -113,6 +122,12 @@ impl FileSource {
             url: url.into(),
             params,
         })
+    }
+
+    /// Original params identity is preserved by FILE forwarding; it is not the
+    /// fresh upload identity returned by the resource-only request.
+    pub(crate) fn params_file_id(&self) -> Option<&Value> {
+        self.params.get("fileId")
     }
 }
 
@@ -330,6 +345,20 @@ mod tests {
                 serde_json::from_str::<Value>(media.as_json()).unwrap(),
                 case["canonical"]
             );
+            let original_params = &case["original"]["message"]["params"];
+            let original_params: Value = original_params
+                .as_str()
+                .map(|text| serde_json::from_str(text).unwrap())
+                .unwrap_or_else(|| original_params.clone());
+            assert_eq!(source.params_file_id(), original_params.get("fileId"));
+            assert_eq!(
+                self::source(&media).unwrap().params_file_id(),
+                source.params_file_id()
+            );
+            assert!(serde_json::from_str::<Value>(media.as_json())
+                .unwrap()
+                .get("fileId")
+                .is_none());
             validate_stored(&params, &target, 7001, &reference, &media).unwrap();
             assert!(
                 ForwardReference::from_source(&message).is_err(),
@@ -343,6 +372,65 @@ mod tests {
                 .as_str(),
             "https://wpa.zaloapp.com/api/message/forward?zpw_ver=681&zpw_type=24"
         );
+    }
+
+    #[test]
+    fn source_file_ids_are_bounded_and_top_level_identity_is_not_forwarded() {
+        let baseline = fixture()["cases"][0]["original"]["message"].clone();
+        for invalid in [
+            Value::Null,
+            json!(true),
+            json!(-1),
+            json!(1.5),
+            json!([]),
+            json!({}),
+            json!(""),
+            json!("bad/id"),
+            json!("spaced id"),
+            json!("tệp"),
+            json!("x".repeat(129)),
+        ] {
+            for top_level in [false, true] {
+                for string_params in [false, true] {
+                    let mut changed = baseline.clone();
+                    if top_level {
+                        changed["fileId"] = invalid.clone();
+                    } else {
+                        changed["params"]["fileId"] = invalid.clone();
+                    }
+                    if string_params {
+                        changed["params"] = json!(changed["params"].to_string());
+                    }
+                    let raw = MediaMessageContent::new(MediaKind::File, &changed).unwrap();
+                    assert!(
+                        source(&raw).is_err(),
+                        "{top_level}/{string_params}: {invalid}"
+                    );
+                }
+            }
+        }
+        for valid in [
+            json!(0),
+            json!(u64::MAX),
+            json!("source-ID_1"),
+            json!("x".repeat(128)),
+        ] {
+            let mut changed = baseline.clone();
+            changed["fileId"] = valid.clone();
+            let top_only =
+                source(&MediaMessageContent::new(MediaKind::File, &changed).unwrap()).unwrap();
+            assert_eq!(
+                top_only,
+                source(&MediaMessageContent::new(MediaKind::File, &baseline).unwrap()).unwrap()
+            );
+            changed["params"]["fileId"] = valid.clone();
+            let checked =
+                source(&MediaMessageContent::new(MediaKind::File, &changed).unwrap()).unwrap();
+            let forwarded = content(&checked, "https://synthetic.zdn.vn/fresh").unwrap();
+            let canonical: Value = serde_json::from_str(forwarded.as_json()).unwrap();
+            assert_eq!(canonical["params"]["fileId"], valid);
+            assert!(canonical.get("fileId").is_none());
+        }
     }
 
     #[test]

@@ -29,7 +29,8 @@
       "upload": {
         "urlRes": {
           "fileAsync": {
-            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
           }
         },
         "uploadData": {
@@ -107,7 +108,8 @@
       "upload": {
         "urlRes": {
           "fileAsync": {
-            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
           }
         },
         "uploadData": {
@@ -178,7 +180,8 @@
       "upload": {
         "urlRes": {
           "fileAsync": {
-            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
           }
         },
         "uploadData": {
@@ -225,6 +228,449 @@
         "params": {
           "fileSize": 57,
           "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      }
+    },
+    {
+      "name": "object_params_string_source_id",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": {
+            "fileSize": 57,
+            "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+            "fileId": "source_file_48001"
+          }
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":\"source_file_48001\"}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
+        }
+      }
+    },
+    {
+      "name": "object_params_numeric_source_id",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": {
+            "fileSize": 57,
+            "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+            "fileId": 48001
+          }
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":48001}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": 48001
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":48001}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": 48001
+        }
+      }
+    },
+    {
+      "name": "string_params_string_source_id",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":\"source_file_48001\"}"
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":\"source_file_48001\"}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
+        }
+      }
+    },
+    {
+      "name": "string_params_numeric_source_id",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":48001}"
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":48001}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": 48001
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":48001}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": 48001
+        }
+      }
+    },
+    {
+      "name": "top_string_id_ignored",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": {
+            "fileSize": 57,
+            "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+          },
+          "fileId": "source_top_48002"
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\"}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      }
+    },
+    {
+      "name": "top_numeric_and_distinct_params_id",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tệp.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":\"source_file_48001\"}",
+          "fileId": 48002
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file",
+            "fileId": "fresh_upload_59001"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tệp.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileId\":\"source_file_48001\"}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tệp.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileId": "source_file_48001"
         }
       }
     }

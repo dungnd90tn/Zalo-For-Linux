@@ -100,12 +100,15 @@ and friend eligibility are checked at worker boundaries.
 This first scope accepts a nonempty filename, positive size and lowercase MD5,
 ordinary `fType: 1` or its source-supported absence, optional empty `checksumSha`
 and empty-object `fdata`. Source parameters can be an object or JSON string; the
-original numeric/string size and optional-field presence are preserved. Group
-sources/destinations, multiple recipients, folders, cloud/encrypted files,
-thumbnails, nonempty descriptions/checksumSha, rich `fdata`, source `fileId` and
-unknown metadata remain unsupported. A source with a later `fileId`-enriched
-payload can therefore be ineligible even when the file card still displays.
-Expired-link renewal and clone-by-stored-URL branches are not implemented.
+original numeric/string size and optional-field presence are preserved. Optional
+source `params.fileId` is validated and preserved with its original number/string
+type, independently of the fresh upload ID. An optional top-level source `fileId`
+is validated but not forwarded; the original builder does not use it, so it need
+not equal `params.fileId`. IDs use the existing bounded upload-ID validator.
+Group sources/destinations, multiple recipients, folders, cloud/encrypted files,
+thumbnails, nonempty descriptions/checksumSha, rich `fdata` and unknown metadata
+remain unsupported. Expired-link renewal and clone-by-stored-URL branches are
+not implemented.
 
 The worker streams an approved HTTPS CDN response without account cookies,
 authorization headers or redirects into an immediately unlinked mode-0600
@@ -130,15 +133,24 @@ existing history and photo-forward records without backfilling arbitrary cached
 file eligibility. An exact accepted native ordinary-file ledger entry with a
 positive matching server timestamp can provide source proof; uncertain sends,
 changed canonical metadata and explicit source revocation cannot use this fallback.
-Older binaries refuse a profile upgraded to schema 34.
+Schema **35** versions the durable JSON contract for preserved source IDs without
+changing table layouts or migrating source proofs and intents. Older binaries
+refuse the upgraded profile before reading intents they cannot validate. History, ordinary
+upload/photo ledgers and unresolved FILE deliveries retain their existing state.
+Previously rejected source proofs remain blocked, including on authenticated
+replay: older clients did not retain enough provenance to distinguish an ID-only
+refusal from a privacy or encryption refusal. This upgrade never revives them.
 
 The typed ledger binds source fingerprint, recipient, reference, immutable final
 parameters/hash, canonical file and fresh upload ID. An ordinary HTTP receipt or
-matching authenticated own push can settle it. Only the known matching fresh
-`fileId` enrichment and object/string parameter representation are normalized for
-echo comparison; the first complete server media remains intact across replay,
-ACK ordering and restart. Dispatch, echo reconciliation and known-receipt repair
-revalidate the stored typed intent. Source recall revokes unsent work; a known
+matching authenticated own push can settle it. A top-level own-echo `fileId`, if
+present, must equal the fresh upload ID. When canonical parameters contain a source
+ID, the echo must include a parameter ID matching either that source ID or the
+fresh upload ID. Without a canonical source ID, optional parameter enrichment must
+match the fresh ID. Number/string IDs and object/string parameters are normalized
+only in a comparison copy; the immutable intent and first complete server media
+remain intact across replay, ACK ordering and restart. Dispatch, echo
+reconciliation and known-receipt repair revalidate the stored typed intent. Source recall revokes unsent work; a known
 receipt can still be repaired locally after source recall or privacy changes.
 
 The one-active-transfer guard covers ordinary files, photos, albums, voice and

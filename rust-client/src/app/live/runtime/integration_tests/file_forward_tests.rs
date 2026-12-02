@@ -24,8 +24,18 @@ const WRONG_RESOURCE: u8 = 108;
 const HTTP_THEN_ECHO: u8 = 109;
 const OWN_THEN_HTTP: u8 = 110;
 const SOURCE_RECALLED: u8 = 111;
+const SOURCE_ID_HTTP_THEN_OLD: u8 = 112;
+const SOURCE_ID_OWN_THEN_FRESH: u8 = 113;
+const SOURCE_ID_LOST_OLD: u8 = 114;
+const SOURCE_ID_LOST_FRESH: u8 = 115;
+const SOURCE_ID_WRONG_TOP: u8 = 116;
+const SOURCE_ID_MISSING: u8 = 117;
+const SOURCE_ID_WRONG_PARAMS: u8 = 118;
+const SOURCE_ID_LOST_ACK: u8 = 119;
+const SOURCE_ID_TOP_ONLY: u8 = 120;
+const SOURCE_ID_HTTP_ONLY: u8 = 121;
 pub(super) fn fixture_mode(mode: u8) -> bool {
-    (ACCEPT..=SOURCE_RECALLED).contains(&mode)
+    (ACCEPT..=SOURCE_ID_HTTP_ONLY).contains(&mode)
 }
 
 #[derive(Default)]
@@ -37,6 +47,7 @@ pub(super) struct ForwardState {
     stalled: AtomicBool,
     release: AtomicBool,
     echo_content: Mutex<Option<Value>>,
+    echo_sequence: AtomicUsize,
     recall_ready: AtomicBool,
 }
 fn source_bytes() -> Vec<u8> {
@@ -48,10 +59,28 @@ fn source_checksum() -> String {
 }
 pub(super) fn source_page(mode: u8) -> Value {
     let mut params = json!({"fileSize":150123,"fileExt":"txt","checksum":source_checksum(),"fType":1,"fdata":"{}","checksumSha":""});
+    if (SOURCE_ID_HTTP_THEN_OLD..=SOURCE_ID_HTTP_ONLY).contains(&mode) && mode != SOURCE_ID_TOP_ONLY
+    {
+        params["fileId"] = json!("456");
+    }
+    if mode == SOURCE_ID_OWN_THEN_FRESH {
+        params["fileId"] = json!(456);
+        params["fileSize"] = json!("150123");
+    }
     if mode == UNSUPPORTED_SOURCE {
         params["fType"] = json!(2);
     }
     let mut page = json!({"error_code":0,"data":{"msgs":[{"uidFrom":"33","idTo":"11","msgId":"910","cliMsgId":"990","ts":1760000000001_i64,"ttl":0,"msgType":"share.file","content":{"title":"Tài liệu tổng hợp.txt","description":"","href":"https://synthetic.zdn.vn/source-file.bin","params":params}}]}});
+    if matches!(mode, SOURCE_ID_TOP_ONLY | SOURCE_ID_HTTP_ONLY) {
+        page["data"]["msgs"][0]["content"]["fileId"] = json!(if mode == SOURCE_ID_HTTP_ONLY {
+            "ignored-top-id"
+        } else {
+            "456"
+        });
+    }
+    if mode == SOURCE_ID_LOST_OLD {
+        page["data"]["msgs"][0]["content"]["params"] = json!(params.to_string());
+    }
     if mode == NO_TTL {
         page["data"]["msgs"][0]
             .as_object_mut()
@@ -101,16 +130,35 @@ pub(super) fn socket_page(state: &State, mode: u8) -> Option<Value> {
     let mut row = json!({"uidFrom":"11","idTo":"22","msgId":"901","cliMsgId":params["clientId"],"ts":1760000000003_i64,"ttl":0,"msgType":"share.file","reference":reference,
         "content":{"title":info["fileName"],"description":"","href":info["url"],"params":info["params"]}});
     let mut content_params: Value = serde_json::from_str(info["params"].as_str().unwrap()).unwrap();
-    content_params["fileId"] = json!(if mode == WRONG_RESOURCE {
-        "wrong-resource"
+    content_params["fileId"] = match mode {
+        WRONG_RESOURCE | SOURCE_ID_WRONG_PARAMS => json!("wrong-resource"),
+        SOURCE_ID_HTTP_THEN_OLD | SOURCE_ID_WRONG_TOP => json!("456"),
+        SOURCE_ID_LOST_OLD => json!(456),
+        SOURCE_ID_OWN_THEN_FRESH | SOURCE_ID_LOST_FRESH => json!(987),
+        _ => json!("987"),
+    };
+    if mode == SOURCE_ID_MISSING {
+        content_params.as_object_mut().unwrap().remove("fileId");
+    }
+    if mode == SOURCE_ID_WRONG_TOP {
+        row["content"]["fileId"] = json!("456");
+    } else if matches!(
+        mode,
+        SOURCE_ID_OWN_THEN_FRESH | SOURCE_ID_WRONG_PARAMS | SOURCE_ID_TOP_ONLY
+    ) {
+        row["content"]["fileId"] = json!(987);
+    }
+    row["content"]["params"] = if matches!(mode, SOURCE_ID_OWN_THEN_FRESH | SOURCE_ID_LOST_OLD) {
+        content_params
     } else {
-        "987"
-    });
-    row["content"]["params"] = json!(content_params.to_string());
+        json!(content_params.to_string())
+    };
     *shared.echo_content.lock().unwrap() = Some(row["content"].clone());
-    if mode == HTTP_THEN_ECHO {
+    let sequence = shared.echo_sequence.fetch_add(1, Ordering::SeqCst);
+    if mode == HTTP_THEN_ECHO || mode >= SOURCE_ID_HTTP_THEN_OLD {
+        shared.echo_sent.store(true, Ordering::SeqCst);
         return Some(
-            json!({"error_code":0,"data":{"msgs":[row,{"uidFrom":"33","idTo":"11","msgId":"9911","cliMsgId":"8811","ts":1760000000010_i64,"ttl":0,"msgType":"webchat","content":"synthetic file echo barrier"}]}}),
+            json!({"error_code":0,"data":{"msgs":[row,{"uidFrom":"33","idTo":"11","msgId":(9911+sequence).to_string(),"cliMsgId":(8811+sequence).to_string(),"ts":1760000000010_i64,"ttl":0,"msgType":"webchat","content":"synthetic file echo barrier"}]}}),
         );
     }
     if mode == LOST_UNBOUND_ECHO {
@@ -231,8 +279,20 @@ pub(super) fn respond(
     let info: Value = serde_json::from_str(parameters["msgInfo"].as_str().unwrap()).unwrap();
     assert_eq!(info["url"], "https://files.example.test/uploaded");
     assert_eq!(info["fileName"], "Tài liệu tổng hợp.txt");
-    assert_eq!(info["size"], 150123);
+    let raw_params = &source_page(mode)["data"]["msgs"][0]["content"]["params"];
+    let source_params: Value = if let Some(encoded) = raw_params.as_str() {
+        serde_json::from_str(encoded).unwrap()
+    } else {
+        raw_params.clone()
+    };
+    assert_eq!(info["size"], source_params["fileSize"]);
     assert_eq!(info["checksum"], source_checksum());
+    assert_eq!(
+        serde_json::from_str::<Value>(info["params"].as_str().unwrap()).unwrap(),
+        source_params
+    );
+    assert!(info.get("fileId").is_none());
+    assert!(state.file.finals.lock().unwrap().is_empty());
     let uploaded = state
         .file
         .uploads
@@ -254,7 +314,17 @@ pub(super) fn respond(
     }
     if matches!(
         mode,
-        LOST_OWN_ECHO | LOST_UNBOUND_ECHO | WRONG_RESOURCE | OWN_THEN_HTTP
+        LOST_OWN_ECHO
+            | LOST_UNBOUND_ECHO
+            | WRONG_RESOURCE
+            | OWN_THEN_HTTP
+            | SOURCE_ID_OWN_THEN_FRESH
+            | SOURCE_ID_LOST_OLD
+            | SOURCE_ID_LOST_FRESH
+            | SOURCE_ID_WRONG_TOP
+            | SOURCE_ID_MISSING
+            | SOURCE_ID_WRONG_PARAMS
+            | SOURCE_ID_TOP_ONLY
     ) {
         state.file_forward.echo_ready.store(true, Ordering::SeqCst);
         let until = std::time::Instant::now() + Duration::from_secs(2);
@@ -266,7 +336,16 @@ pub(super) fn respond(
     }
     if matches!(
         mode,
-        LOST_ACK | LOST_OWN_ECHO | LOST_UNBOUND_ECHO | WRONG_RESOURCE
+        LOST_ACK
+            | LOST_OWN_ECHO
+            | LOST_UNBOUND_ECHO
+            | WRONG_RESOURCE
+            | SOURCE_ID_LOST_OLD
+            | SOURCE_ID_LOST_FRESH
+            | SOURCE_ID_WRONG_TOP
+            | SOURCE_ID_MISSING
+            | SOURCE_ID_WRONG_PARAMS
+            | SOURCE_ID_LOST_ACK
     ) {
         return true;
     }
@@ -643,6 +722,140 @@ async fn file_forward_tls_enriched_own_push_preserves_server_bytes_in_both_ack_o
         assert_eq!(serde_json::from_str::<Value>(media.as_json()).unwrap(), raw);
         assert!(raw["params"].is_string());
     }
+}
+
+#[tokio::test]
+async fn file_forward_tls_keeps_source_id_separate_from_fresh_resource_and_bound_echo_ids() {
+    for mode in SOURCE_ID_HTTP_THEN_OLD..=SOURCE_ID_HTTP_ONLY {
+        let expected = if (SOURCE_ID_WRONG_TOP..=SOURCE_ID_LOST_ACK).contains(&mode) {
+            FileForwardOutcome::Unknown
+        } else {
+            FileForwardOutcome::Accepted
+        };
+        let f = Fixture::new(Reply::FileForward(mode));
+        seed(&f);
+        for run in 0..if expected == FileForwardOutcome::Unknown {
+            2
+        } else {
+            1
+        } {
+            let (commands, rx) = mpsc::channel(16);
+            let (tx, mut events) = mpsc::channel(128);
+            let (stop, cancel) = watch::channel(false);
+            let task = tokio::spawn(run_with_transports(
+                f.profile.clone(),
+                f.file_session(),
+                rx,
+                tx,
+                Arc::new(|| {}),
+                cancel,
+                f.transports(),
+            ));
+            ready(&mut events, run > 0).await;
+            let request = (1 << 61) | (run + 931);
+            commands.send(command(request)).await.unwrap();
+            assert_eq!(
+                terminal(&mut events, request).await,
+                if run > 0 {
+                    (FileForwardOutcome::Unavailable, 0)
+                } else {
+                    (
+                        expected,
+                        usize::from(expected == FileForwardOutcome::Accepted),
+                    )
+                },
+                "mode {mode}, run {run}"
+            );
+            if expected == FileForwardOutcome::Accepted && mode != SOURCE_ID_HTTP_ONLY {
+                // The first push is deliberately after HTTP in this mode. Other modes
+                // already delivered their push before the HTTP response (or lost ACK).
+                if mode == SOURCE_ID_HTTP_THEN_OLD {
+                    f.state
+                        .file_forward
+                        .echo_ready
+                        .store(true, Ordering::SeqCst);
+                    file_id_echo_barrier(&mut events, "9911").await;
+                }
+                // Replaying the authenticated push must preserve the first full server
+                // bytes and must not emit another local acceptance or duplicate message.
+                f.state
+                    .file_forward
+                    .echo_ready
+                    .store(true, Ordering::SeqCst);
+                file_id_echo_barrier(&mut events, "9912").await;
+            }
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        }
+        assert_eq!(f.state.file_forward.downloads.load(Ordering::SeqCst), 1);
+        assert_eq!(f.state.file.uploads.lock().unwrap().len(), 3);
+        assert!(f.state.file.finals.lock().unwrap().is_empty());
+        let requests = f.state.file_forward.final_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let mut store =
+            MessageStore::open(&f.profile.paths.data_dir.join("messages.sqlite")).unwrap();
+        store.recover_file_forwards("11").unwrap();
+        let db =
+            rusqlite::Connection::open(f.profile.paths.data_dir.join("messages.sqlite")).unwrap();
+        let (fresh_id, stored_parameters): (String, Vec<u8>) = db
+            .query_row(
+                "SELECT file_id,parameters FROM file_forward_outbox WHERE account_id='11'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(fresh_id, "987");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&stored_parameters).unwrap(),
+            requests[0]
+        );
+        let count: usize = db.query_row(
+            "SELECT COUNT(*) FROM messages WHERE account_id='11' AND thread_id='d:22' AND message_id='901'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(
+            count,
+            usize::from(expected == FileForwardOutcome::Accepted),
+            "mode {mode}"
+        );
+        if expected == FileForwardOutcome::Accepted && mode != SOURCE_ID_HTTP_ONLY {
+            let raw = f
+                .state
+                .file_forward
+                .echo_content
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap();
+            let media = store.message_media("11", "d:22", "901").unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(media.as_json()).unwrap(),
+                raw,
+                "mode {mode}"
+            );
+            assert_eq!(
+                raw["params"].is_object(),
+                matches!(mode, SOURCE_ID_OWN_THEN_FRESH | SOURCE_ID_LOST_OLD)
+            );
+        }
+    }
+}
+
+async fn file_id_echo_barrier(events: &mut mpsc::Receiver<LiveEvent>, expected: &str) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match events.recv().await.unwrap() {
+                LiveEvent::Received { message, .. } if message.id == expected => break,
+                LiveEvent::FileAccepted { .. } => {
+                    panic!("Replayed FILE echo emitted another acceptance")
+                }
+                LiveEvent::Fault { error, .. } => panic!("FILE source-ID echo: {error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -194,18 +194,15 @@ mod live {
             expected.descriptor() == incoming.descriptor(),
             FailureReason::ConflictingEcho
         );
+        let expected_source = wire::source(expected)?;
         let mut value: serde_json::Value = serde_json::from_str(incoming.as_json())?;
-        let check_id = |value: serde_json::Value| -> Result<()> {
-            let id = value
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| value.as_u64().map(|n| n.to_string()))
-                .ok_or(FailureReason::ConflictingEcho)?;
-            ensure!(id == file_id, FailureReason::ConflictingEcho);
-            Ok(())
-        };
         if let Some(id) = value.as_object_mut().and_then(|o| o.remove("fileId")) {
-            check_id(id)?;
+            ensure!(
+                crate::protocol::upload::file_id(&id)
+                    .map_err(|_| FailureReason::ConflictingEcho)?
+                    == file_id,
+                FailureReason::ConflictingEcho
+            );
         }
         if let Some(text) = value.get("params").and_then(serde_json::Value::as_str) {
             ensure!(
@@ -214,16 +211,33 @@ mod live {
             );
             value["params"] = serde_json::from_str(text)?;
         }
-        if let Some(id) = value
+        let parameters = value
             .get_mut("params")
             .and_then(serde_json::Value::as_object_mut)
-            .and_then(|o| o.remove("fileId"))
-        {
-            check_id(id)?;
+            .ok_or(FailureReason::ConflictingMetadata)?;
+        let expected_id = expected_source.params_file_id();
+        if let Some(id) = parameters.remove("fileId") {
+            let id = crate::protocol::upload::file_id(&id)
+                .map_err(|_| FailureReason::ConflictingEcho)?;
+            let source_id = expected_id
+                .map(crate::protocol::upload::file_id)
+                .transpose()?;
+            ensure!(
+                id == file_id || source_id.as_deref() == Some(id.as_str()),
+                FailureReason::ConflictingEcho
+            );
+            // The request preserves the source ID; a server echo may enrich it
+            // with the fresh upload ID. Compare against immutable intent while
+            // retaining the untouched authenticated content in message_media.
+            if let Some(expected_id) = expected_id {
+                parameters.insert("fileId".into(), expected_id.clone());
+            }
+        } else {
+            ensure!(expected_id.is_none(), FailureReason::ConflictingEcho);
         }
         let normalized = MediaMessageContent::new(MediaKind::File, &value)?;
         ensure!(
-            wire::source(expected)? == wire::source(&normalized)?,
+            expected_source == wire::source(&normalized)?,
             FailureReason::ConflictingEcho
         );
         Ok(())
@@ -602,6 +616,12 @@ mod tests {
     fn packet() -> Value {
         json!({"error_code":0,"data":{"msgs":[{"uidFrom":"22","idTo":"11","msgId":"900","cliMsgId":"800","ts":TIME,"ttl":0,"msgType":"share.file","content":serde_json::from_str::<Value>(content("https://files.zdn.vn/source.txt").as_json()).unwrap()}]}})
     }
+    fn packet_with_file_ids(source_id: Value) -> Value {
+        let mut packet = packet();
+        packet["data"]["msgs"][0]["content"]["fileId"] = json!(123);
+        packet["data"]["msgs"][0]["content"]["params"]["fileId"] = source_id;
+        packet
+    }
     fn receive(store: &mut MessageStore, packet: &Value) {
         let incoming = messaging::incoming_messages("11", packet)
             .unwrap()
@@ -735,9 +755,12 @@ mod tests {
                 .conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            34
+            SCHEMA_VERSION
         );
-        store.conn.pragma_update(None, "user_version", 35).unwrap();
+        store
+            .conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
         assert!(MessageStore::initialize(store.conn).is_err());
     }
 
@@ -766,6 +789,70 @@ mod tests {
         receive(&mut store, &preview);
         receive(&mut store, &packet());
         assert!(store.file_forward_source("11", "d:22", "900").is_err());
+    }
+
+    #[test]
+    fn source_file_ids_need_positive_ttl_and_never_revive_legacy_or_revoked_proofs() {
+        let packet = packet_with_file_ids(json!("456"));
+        let mut preview = packet.clone();
+        preview["data"]["msgs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ttl");
+        let mut store = MessageStore::in_memory().unwrap();
+        store.replace_live_privacy("11", &[], None).unwrap();
+        receive(&mut store, &preview);
+        assert!(store.file_forward_source("11", "d:22", "900").is_err());
+        let proofs: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM file_forward_sources", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(proofs, 0);
+        receive(&mut store, &packet);
+        assert!(store.file_forward_source("11", "d:22", "900").is_ok());
+
+        for legacy_null_client in [true, false] {
+            let mut store = MessageStore::in_memory().unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            receive(&mut store, &packet);
+            if legacy_null_client {
+                // Schema 34 rejected source IDs before capturing the client.
+                // That refusal cannot be distinguished from a blocked frame.
+                let message = store.page("11", "d:22", None, 10).unwrap().remove(0);
+                store
+                    .conn
+                    .execute("DELETE FROM file_forward_sources", [])
+                    .unwrap();
+                live::persist_source(&store.conn, &message, None, Some(false)).unwrap();
+            } else {
+                let mut blocked = packet.clone();
+                blocked["data"]["msgs"][0]["properties"] = json!({"unsupported":true});
+                receive(&mut store, &blocked);
+            }
+            let previous: (Option<String>, bool, String) = store
+                .conn
+                .query_row(
+                    "SELECT client_id,eligible,fingerprint FROM file_forward_sources",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert!(!previous.1);
+            assert_eq!(previous.0.is_none(), legacy_null_client);
+            receive(&mut store, &packet);
+            assert!(store.file_forward_source("11", "d:22", "900").is_err());
+            let current: (Option<String>, bool, String) = store
+                .conn
+                .query_row(
+                    "SELECT client_id,eligible,fingerprint FROM file_forward_sources",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(current, previous);
+        }
     }
 
     #[test]
@@ -909,6 +996,149 @@ mod tests {
             );
             drop(store);
             std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn preserved_source_id_and_fresh_upload_echo_id_keep_exact_intent_and_first_raw() {
+        for http_first in [false, true] {
+            for encoded_params in [false, true] {
+                for echoed_id in [json!(456), json!("456"), json!(987), json!("987")] {
+                    let path = std::env::temp_dir().join(format!(
+                        "zalo-file-forward-source-id-{}.sqlite",
+                        crate::domain::local_message_id().unwrap()
+                    ));
+                    let source_id = if encoded_params {
+                        json!(456)
+                    } else {
+                        json!("456")
+                    };
+                    let mut store = MessageStore::open(&path).unwrap();
+                    store.replace_live_privacy("11", &[], None).unwrap();
+                    let mut packet = packet_with_file_ids(source_id.clone());
+                    if encoded_params {
+                        packet["data"]["msgs"][0]["content"]["fileId"] = json!("123");
+                        let params = packet["data"]["msgs"][0]["content"]["params"].to_string();
+                        packet["data"]["msgs"][0]["content"]["params"] = json!(params);
+                    }
+                    receive(&mut store, &packet);
+                    friend(&mut store, "33");
+                    let (id, reference, canonical) = dispatch(&mut store);
+                    let canonical_value: Value = serde_json::from_str(canonical.as_json()).unwrap();
+                    assert!(canonical_value.get("fileId").is_none());
+                    assert_eq!(canonical_value["params"]["fileId"], source_id);
+                    let intent: Vec<u8> = store
+                        .conn
+                        .query_row(
+                            "SELECT parameters FROM file_forward_outbox WHERE client_id=?1",
+                            [id.to_string()],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    let envelope: Value = serde_json::from_slice(&intent).unwrap();
+                    let info: Value =
+                        serde_json::from_str(envelope["msgInfo"].as_str().unwrap()).unwrap();
+                    let params: Value =
+                        serde_json::from_str(info["params"].as_str().unwrap()).unwrap();
+                    assert_eq!(params["fileId"], source_id);
+
+                    let mut value = canonical_value;
+                    value["fileId"] = if encoded_params {
+                        json!("987")
+                    } else {
+                        json!(987)
+                    };
+                    value["params"]["fileId"] = echoed_id;
+                    if encoded_params {
+                        value["params"] =
+                            json!(serde_json::to_string_pretty(&value["params"]).unwrap());
+                    }
+                    let raw = MediaMessageContent::new(MediaKind::File, &value).unwrap();
+                    if http_first {
+                        store.record_file_forward_ack("11", id, &ack()).unwrap();
+                        store.accept_file_forward("11", id).unwrap();
+                    }
+                    echo(&mut store, id, &reference, raw.clone(), "d:33").unwrap();
+                    store.record_file_forward_ack("11", id, &ack()).unwrap();
+                    store.accept_file_forward("11", id).unwrap();
+                    // Neither source/fresh ID normalization nor HTTP repair may
+                    // overwrite the first authenticated raw representation.
+                    let mut changed: Value = serde_json::from_str(raw.as_json()).unwrap();
+                    changed["fileId"] = if encoded_params {
+                        json!(987)
+                    } else {
+                        json!("987")
+                    };
+                    let changed = MediaMessageContent::new(MediaKind::File, &changed).unwrap();
+                    assert!(echo(&mut store, id, &reference, changed, "d:33").is_err());
+                    drop(store);
+                    let mut store = MessageStore::open(&path).unwrap();
+                    store.recover_file_forwards("11").unwrap();
+                    store.accept_file_forward("11", id).unwrap();
+                    assert_eq!(
+                        store
+                            .message_media("11", "d:33", "901")
+                            .unwrap()
+                            .unwrap()
+                            .as_json(),
+                        raw.as_json()
+                    );
+                    let saved: Vec<u8> = store
+                        .conn
+                        .query_row(
+                            "SELECT parameters FROM file_forward_outbox WHERE client_id=?1",
+                            [id.to_string()],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(saved, intent);
+                    drop(store);
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn source_id_echo_rejects_missing_preserved_id_and_unrelated_location_ids() {
+        for mode in 0..7 {
+            let mut store = MessageStore::in_memory().unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            receive(&mut store, &packet_with_file_ids(json!("456")));
+            friend(&mut store, "33");
+            let (id, reference, canonical) = dispatch(&mut store);
+            let mut value: Value = serde_json::from_str(canonical.as_json()).unwrap();
+            match mode {
+                0 => {
+                    value["params"].as_object_mut().unwrap().remove("fileId");
+                }
+                1 => value["params"]["fileId"] = json!(988),
+                2 => value["fileId"] = json!(456),
+                3 => value["fileId"] = json!(""),
+                4 => value["params"]["fileId"] = json!(-1),
+                5 => value["params"]["fileId"] = json!(true),
+                _ => {
+                    value["fileId"] = json!(988);
+                    value["params"]["fileId"] = json!(987);
+                }
+            }
+            let raw = MediaMessageContent::new(MediaKind::File, &value).unwrap();
+            assert!(
+                echo(&mut store, id, &reference, raw, "d:33").is_err(),
+                "mode {mode}"
+            );
+            assert!(store.message_media("11", "d:33", "901").unwrap().is_none());
+            assert!(store.confirmed_file_forward("11", id).unwrap().is_none());
+            store.record_file_forward_ack("11", id, &ack()).unwrap();
+            store.accept_file_forward("11", id).unwrap();
+            assert_eq!(
+                store
+                    .message_media("11", "d:33", "901")
+                    .unwrap()
+                    .unwrap()
+                    .as_json(),
+                canonical.as_json()
+            );
         }
     }
 

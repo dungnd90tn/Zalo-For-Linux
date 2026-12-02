@@ -91,21 +91,32 @@ async function main() {
     const bytes = Buffer.from('Synthetic ordinary file, exact bytes.\nDữ liệu thử.\n', 'utf8');
     const checksum = crypto.createHash('md5').update(bytes).digest('hex');
     const cases = [];
-    for (const [name, title, params, stringParams] of [
+    for (const [name, title, params, stringParams, topFileId] of [
         ['native_file', 'Tài liệu.txt', {fileSize: bytes.length, checksum, checksumSha: '', fileExt: 'txt', fdata: '{}', fType: 1}, false],
         ['string_size_and_nfc_name', 'Tài liệu.TXT', {fileSize: String(bytes.length), checksum, fileExt: ''}, true],
         ['absent_optional_params', 'Bản ghi.txt', {fileSize: bytes.length, checksum}, true],
+        ['object_params_string_source_id', 'Tệp.txt', {fileSize: bytes.length, checksum, fileId: 'source_file_48001'}, false],
+        ['object_params_numeric_source_id', 'Tệp.txt', {fileSize: bytes.length, checksum, fileId: 48001}, false],
+        ['string_params_string_source_id', 'Tệp.txt', {fileSize: bytes.length, checksum, fileId: 'source_file_48001'}, true],
+        ['string_params_numeric_source_id', 'Tệp.txt', {fileSize: bytes.length, checksum, fileId: 48001}, true],
+        ['top_string_id_ignored', 'Tệp.txt', {fileSize: bytes.length, checksum}, false, 'source_top_48002'],
+        ['top_numeric_and_distinct_params_id', 'Tệp.txt', {fileSize: bytes.length, checksum, fileId: 'source_file_48001'}, true, 48002],
     ]) {
         const original = {msgId: '9001', cliMsgId: '8001', sendDttm: 1700000000123,
             fromUid: '22', toUid: '22', msgType: wireConstants.MSG_FILE,
             message: {title, href: 'https://synthetic.zdn.vn/source-file', description: '', params: stringParams ? JSON.stringify(params) : params}};
-        const upload = {urlRes: {fileAsync: {fileUrl: 'https://synthetic.zdn.vn/reuploaded-file'}}, uploadData: {checksum}};
+        if (topFileId !== undefined) original.message.fileId = topFileId;
+        const upload = {urlRes: {fileAsync: {fileUrl: 'https://synthetic.zdn.vn/reuploaded-file', fileId: 'fresh_upload_59001'}}, uploadData: {checksum}};
         const prepared = Content.createContentForward(false, [upload], original);
         assert.equal(prepared.content.url, upload.urlRes.fileAsync.fileUrl);
         assert.equal(prepared.content.checksum, checksum);
         assert.equal(prepared.content.size, params.fileSize);
         assert.equal(prepared.content.fType, params.fType || 1);
         assert.equal(prepared.content.thumb, undefined);
+        assert.equal(prepared.content.fileId, undefined);
+        assert.equal(prepared.params.fileId, params.fileId);
+        assert.equal(JSON.parse(prepared.content.params).fileId, params.fileId);
+        assert.notEqual(prepared.params.fileId, upload.urlRes.fileAsync.fileId);
         const forwardRefLog = refs.p(original, {send2Me: false});
         const additional = {forwardRefLog, decorLog: refs.E(forwardRefLog)};
         const wire = Api.forwardMessage('33', wireConstants.MSGTYPE_FORWARD_FILE, prepared.content, '7001', null, null, additional);
@@ -134,6 +145,6 @@ async function main() {
     const destination = path.join(__dirname, 'file_forward.json');
     if (process.argv.includes('--write')) fs.writeFileSync(destination, output);
     else assert.equal(fs.readFileSync(destination, 'utf8'), output);
-    console.log('Original ordinary FILE reupload forward oracle: 3 direct cases + ordinary receipt reader');
+    console.log('Original ordinary FILE reupload forward oracle: ' + cases.length + ' direct cases + ordinary receipt reader');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

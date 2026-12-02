@@ -53,7 +53,9 @@ mod voices;
 pub(crate) use sticker_send::Reservation as StickerReservation;
 
 pub const MAX_REFRESH_MESSAGES: usize = 50;
-pub const SCHEMA_VERSION: i64 = 34;
+// Schema 35 also versions durable JSON: older FILE-forward validators cannot
+// repair acknowledged intents that preserve a source params.fileId.
+pub const SCHEMA_VERSION: i64 = 35;
 
 /// One received message with optional outbox hint and complete rich sidecars.
 /// The immutable metadata commits with its message and receive cursor.
@@ -1919,6 +1921,55 @@ impl MessageStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn schema_34_upgrade_preserves_file_ledgers_and_never_backfills_source_proof() {
+        fn rows(conn: &Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let columns = statement.column_count();
+            statement
+                .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+        let mut store = MessageStore::in_memory().unwrap();
+        store
+            .insert_with_conversation(&m("11", "d:22", "9001", 1700000000123))
+            .unwrap();
+        store.conn.execute("INSERT INTO file_forward_sources VALUES ('11','d:22','9001',NULL,0,'old-ineligible-fingerprint')", []).unwrap();
+        // Opaque persisted bytes must survive the format barrier, including
+        // uncertain and acknowledged deliveries; initialization cannot resend.
+        for (client, state, server) in [
+            ("7001", "unknown", None),
+            ("7002", "acknowledged", Some("9902")),
+            ("7003", "accepted", Some("9903")),
+        ] {
+            store.conn.execute("INSERT INTO file_forward_outbox(account_id,client_id,thread_id,source_thread_id,source_message_id,source_fingerprint,reference,created_at_ms,state,parameters,parameters_hash,file_id,media_metadata,server_id,server_ts) VALUES ('11',?1,'d:33','d:22','9001','old-fingerprint','{}',1700000000123,?2,?3,zeroblob(32),'old-upload-id','{}',?4,1700000000999)", params![client,state,b"old intent bytes".as_slice(),server]).unwrap();
+        }
+        store.conn.pragma_update(None, "user_version", 34).unwrap();
+        let history = store.page("11", "d:22", None, 10).unwrap();
+        let sources = rows(&store.conn, "file_forward_sources");
+        let outbox = rows(&store.conn, "file_forward_outbox");
+        let store = MessageStore::initialize(store.conn).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(store.page("11", "d:22", None, 10).unwrap(), history);
+        assert_eq!(rows(&store.conn, "file_forward_sources"), sources);
+        assert_eq!(rows(&store.conn, "file_forward_outbox"), outbox);
+        store
+            .conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(MessageStore::initialize(store.conn).is_err());
+    }
+
     fn m(account: &str, thread: &str, id: &str, ts: i64) -> Message {
         Message {
             expires_at_ms: None,
