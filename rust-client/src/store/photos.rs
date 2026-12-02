@@ -792,7 +792,8 @@ impl MessageStore {
         );
         ensure!(self.conn.execute("UPDATE photo_outbox SET state=CASE WHEN state='accepted' THEN state ELSE 'acknowledged' END,server_id=?3,server_ts=COALESCE(server_ts,?4) WHERE account_id=?1 AND client_id=?2 AND state IN ('sending','unknown','acknowledged','accepted') AND (server_id IS NULL OR server_id=?3)
           AND NOT EXISTS(SELECT 1 FROM forward_outbox WHERE account_id=?1 AND thread_id=photo_outbox.thread_id AND server_id=?3)
-          AND NOT EXISTS(SELECT 1 FROM message_forward WHERE account_id=?1 AND thread_id=photo_outbox.thread_id AND message_id=?3 AND kind='forwarded')",params![account,client.to_string(),server,timestamp])?==1,"Photo acknowledgement conflict");
+          AND NOT EXISTS(SELECT 1 FROM message_forward WHERE account_id=?1 AND thread_id=photo_outbox.thread_id AND message_id=?3 AND kind='forwarded')
+          AND NOT EXISTS(SELECT 1 FROM file_forward_outbox WHERE account_id=?1 AND thread_id=photo_outbox.thread_id AND server_id=?3)",params![account,client.to_string(),server,timestamp])?==1,"Photo acknowledgement conflict");
         Ok(())
     }
     pub fn accept_photo(&mut self, account: &str, client: u64) -> Result<(Message, Conversation)> {

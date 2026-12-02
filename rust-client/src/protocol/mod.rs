@@ -8,6 +8,8 @@ pub(crate) mod delete_for_me;
 #[cfg(feature = "messaging")]
 pub mod directory;
 #[cfg(feature = "messaging")]
+pub(crate) mod file_forward;
+#[cfg(feature = "messaging")]
 pub(crate) mod forward;
 #[cfg(feature = "messaging")]
 pub(crate) mod group_actions;

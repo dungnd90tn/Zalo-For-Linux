@@ -183,7 +183,7 @@ pub(super) struct Uploads {
     pub album_max_count: usize,
     pub transfer: Option<Transfer>,
     pub batch_blocked: bool,
-    pub photo_forward_blocked: bool,
+    pub media_forward_blocked: bool,
     dismissed: std::collections::VecDeque<(String, u64, TransferKind)>,
 }
 impl Uploads {
@@ -195,7 +195,7 @@ impl Uploads {
     }
     pub fn blocked(&self) -> bool {
         self.batch_blocked
-            || self.photo_forward_blocked
+            || self.media_forward_blocked
             || self
                 .transfer
                 .as_ref()

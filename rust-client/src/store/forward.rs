@@ -39,6 +39,7 @@ pub(super) fn server_reserved(
 ) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM forward_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)
+         OR EXISTS(SELECT 1 FROM file_forward_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)
          OR EXISTS(SELECT 1 FROM message_forward WHERE account_id=?1 AND thread_id=?2 AND message_id=?3 AND kind='forwarded')",
         params![account,thread,id],
         |row| row.get(0),
@@ -318,7 +319,8 @@ mod live {
             Some(
                 ForwardMarker::Unavailable
                 | ForwardMarker::StructuredWebchat
-                | ForwardMarker::PhotoSource { .. },
+                | ForwardMarker::PhotoSource { .. }
+                | ForwardMarker::FileSource { .. },
             ) => return Ok(None),
             Some(ForwardMarker::Ordinary) | None => None,
         };
@@ -429,7 +431,8 @@ mod live {
         Ok(conn.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM outgoing WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)
                AND NOT EXISTS(SELECT 1 FROM attachment_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)
-               AND NOT EXISTS(SELECT 1 FROM photo_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)",
+               AND NOT EXISTS(SELECT 1 FROM photo_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)
+               AND NOT EXISTS(SELECT 1 FROM file_forward_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3)",
             params![account,thread,server],
             |row| row.get(0),
         )?)
@@ -445,14 +448,29 @@ mod live {
             eligible,
             forwarded,
             reference,
+        }
+        | ForwardMarker::FileSource {
+            client_id,
+            eligible,
+            forwarded,
+            reference,
         } = marker
         {
-            let changed = super::super::photo_forward::persist_source(
-                conn,
-                message,
-                client_id.as_deref(),
-                *eligible,
-            )?;
+            let changed = if matches!(marker, ForwardMarker::FileSource { .. }) {
+                super::super::file_forward::persist_source(
+                    conn,
+                    message,
+                    client_id.as_deref(),
+                    *eligible,
+                )?
+            } else {
+                super::super::photo_forward::persist_source(
+                    conn,
+                    message,
+                    client_id.as_deref(),
+                    *eligible,
+                )?
+            };
             return if *forwarded {
                 persist(
                     conn,
@@ -468,7 +486,9 @@ mod live {
             };
         }
         let (kind, reference) = match marker {
-            ForwardMarker::PhotoSource { .. } => unreachable!("photo source handled above"),
+            ForwardMarker::PhotoSource { .. } | ForwardMarker::FileSource { .. } => {
+                unreachable!("media source handled above")
+            }
             ForwardMarker::Ordinary => {
                 if message.quote.is_some() || message.reply_reference().is_none() {
                     return Ok(false);
@@ -532,6 +552,23 @@ mod live {
             account: &str,
             query: &str,
         ) -> Result<Vec<ForwardTarget>> {
+            self.cached_forward_targets_kind(account, query, false)
+        }
+
+        pub(crate) fn cached_forward_friends(
+            &self,
+            account: &str,
+            query: &str,
+        ) -> Result<Vec<ForwardTarget>> {
+            self.cached_forward_targets_kind(account, query, true)
+        }
+
+        fn cached_forward_targets_kind(
+            &self,
+            account: &str,
+            query: &str,
+            friends_only: bool,
+        ) -> Result<Vec<ForwardTarget>> {
             ensure!(
                 valid_source_id(account)
                     && query.chars().count() <= 128
@@ -557,10 +594,17 @@ mod live {
                  AND d.search_name LIKE ?2 ESCAPE '\\'
                  AND NOT EXISTS(SELECT 1 FROM temp.live_hidden h WHERE h.account_id=d.account_id AND h.thread_id=d.thread_id)
                  AND NOT EXISTS(SELECT 1 FROM e2ee_threads e WHERE e.account_id=d.account_id AND e.thread_id=d.thread_id)
+                 AND (?5=0 OR d.is_group=0)
                  ORDER BY d.display_name,d.thread_id LIMIT ?3",
             )?;
             let rows = statement.query_map(
-                params![account, pattern, MAX_TARGETS as i64, MAX_GROUP_MEMBERS],
+                params![
+                    account,
+                    pattern,
+                    MAX_TARGETS as i64,
+                    MAX_GROUP_MEMBERS,
+                    friends_only
+                ],
                 |row| {
                     Ok(ForwardTarget {
                         thread_id: row.get(0)?,

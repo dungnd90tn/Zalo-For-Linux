@@ -40,6 +40,8 @@ enum UploadInput {
         caption: String,
     },
 }
+mod file_forward;
+mod file_resource;
 mod photo_forward;
 
 enum UploadJob {
@@ -48,6 +50,7 @@ enum UploadJob {
     Files(Vec<Attachment>),
     Voice(PreparedVoice),
     PhotoForward(super::forward::ForwardRequest),
+    FileForward(super::forward::ForwardRequest),
 }
 impl UploadJob {
     fn kind(&self) -> TransferKind {
@@ -57,6 +60,7 @@ impl UploadJob {
             Self::Files(_) => TransferKind::File,
             Self::Voice(_) => TransferKind::Voice,
             Self::PhotoForward(_) => TransferKind::Photo,
+            Self::FileForward(_) => TransferKind::File,
         }
     }
     fn size(&self) -> u64 {
@@ -67,7 +71,7 @@ impl UploadJob {
                 .iter()
                 .fold(0u64, |total, file| total.saturating_add(file.size_bytes)),
             Self::Voice(recording) => recording.bytes().len() as u64,
-            Self::PhotoForward(_) => 0,
+            Self::PhotoForward(_) | Self::FileForward(_) => 0,
         }
     }
 }
@@ -97,7 +101,7 @@ struct BatchPosition {
     accepted: usize,
 }
 struct Running {
-    photo_forward: Option<super::forward::ForwardRequest>,
+    media_forward: Option<super::forward::ForwardRequest>,
     batch: Option<usize>,
     emitted_batch: Option<BatchPosition>,
     kind: TransferKind,
@@ -136,7 +140,7 @@ impl Drop for PendingAuthorization {
     }
 }
 struct Outcome {
-    photo_forward: Option<PhotoForwardOutcome>,
+    media_forward: Option<PhotoForwardOutcome>,
     phase: FileTransferPhase,
     accepted: Vec<String>,
     message: Option<String>,
@@ -343,7 +347,7 @@ impl Uploads {
         let forward_source = self
             .running
             .as_ref()
-            .and_then(|job| job.photo_forward.as_ref())
+            .and_then(|job| job.media_forward.as_ref())
             .and_then(|request| Target::from_thread(&request.source_thread).ok());
         let Some(pending) = self.running.as_mut().and_then(|job| job.pending.as_mut()) else {
             return Ok(());
@@ -440,6 +444,91 @@ impl Uploads {
         events: &Events,
     ) -> Result<Option<LiveCommand>> {
         match command {
+            LiveCommand::FileForwardTargets {
+                generation,
+                source_thread,
+                source_message_id,
+                query,
+            } => {
+                let (account, scope, id, filter) = (
+                    events.account.clone(),
+                    source_thread.clone(),
+                    source_message_id.clone(),
+                    query.clone(),
+                );
+                let result = db
+                    .call(move |store| store.file_forward_targets(&account, &scope, &id, &filter))
+                    .await;
+                events
+                    .emit(LiveEvent::FileForwardTargets {
+                        account_id: events.account.clone(),
+                        generation,
+                        source_thread,
+                        source_message_id,
+                        query,
+                        failed: result.is_err(),
+                        entries: result.unwrap_or_default(),
+                    })
+                    .await?;
+                Ok(None)
+            }
+            LiveCommand::ForwardFile {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            } => {
+                let request = super::forward::ForwardRequest {
+                    request_id,
+                    source_thread,
+                    source_message_id,
+                    target_thread,
+                };
+                if !request
+                    .targets(&events.account)
+                    .is_ok_and(|(source, target)| {
+                        source.kind == ThreadKind::Direct && target.kind == ThreadKind::Direct
+                    })
+                    || super::forward::normal_scope_revision(&events.privacy, &request).is_none()
+                {
+                    file_forward::finished(events, &request, PhotoForwardOutcome::Unavailable)
+                        .await?;
+                } else {
+                    self.start(
+                        request.target_thread.clone(),
+                        request.request_id,
+                        UploadJob::FileForward(request),
+                        profile,
+                        session,
+                        db,
+                        client,
+                        events,
+                    )
+                    .await?;
+                }
+                Ok(None)
+            }
+            LiveCommand::CancelFileForward {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            } => {
+                if let Some(job) = &self.running {
+                    if job.kind == TransferKind::File
+                        && job.media_forward.as_ref().is_some_and(|r| {
+                            r.request_id == request_id
+                                && r.source_thread == source_thread
+                                && r.source_message_id == source_message_id
+                                && r.target_thread == target_thread
+                        })
+                    {
+                        job.cancel.store(true, Ordering::Release);
+                    }
+                }
+                Ok(None)
+            }
+
             LiveCommand::PhotoForwardTargets {
                 generation,
                 source_thread,
@@ -513,12 +602,14 @@ impl Uploads {
                 target_thread,
             } => {
                 if let Some(job) = &self.running {
-                    if job.photo_forward.as_ref().is_some_and(|r| {
-                        r.request_id == request_id
-                            && r.source_thread == source_thread
-                            && r.source_message_id == source_message_id
-                            && r.target_thread == target_thread
-                    }) {
+                    if job.kind == TransferKind::Photo
+                        && job.media_forward.as_ref().is_some_and(|r| {
+                            r.request_id == request_id
+                                && r.source_thread == source_thread
+                                && r.source_message_id == source_message_id
+                                && r.target_thread == target_thread
+                        })
+                    {
                         job.cancel.store(true, Ordering::Release);
                     }
                 }
@@ -555,7 +646,7 @@ impl Uploads {
             LiveCommand::CancelFile { request_id } => {
                 if let Some(job) = &self.running {
                     if job.batch.is_none()
-                        && job.photo_forward.is_none()
+                        && job.media_forward.is_none()
                         && matches!(job.kind, TransferKind::File | TransferKind::Photo)
                         && job.request_id == request_id
                     {
@@ -749,8 +840,10 @@ impl Uploads {
         client: &reqwest::Client,
         events: &Events,
     ) -> Result<()> {
-        let photo_forward = match &input {
-            UploadJob::PhotoForward(request) => Some(request.clone()),
+        let media_forward = match &input {
+            UploadJob::PhotoForward(request) | UploadJob::FileForward(request) => {
+                Some(request.clone())
+            }
             _ => None,
         };
         let kind = input.kind();
@@ -766,8 +859,8 @@ impl Uploads {
             || root_for(session, "file").is_err()
             || !permits_upload(events, &thread, kind)
         {
-            if let Some(request) = &photo_forward {
-                photo_forward::finished(events, request, PhotoForwardOutcome::Unavailable).await?;
+            if let Some(request) = &media_forward {
+                forward_finished(kind, events, request, PhotoForwardOutcome::Unavailable).await?;
                 return Ok(());
             }
             emit_job(
@@ -812,7 +905,7 @@ impl Uploads {
             events.privacy.clone(),
         ));
         self.running = Some(Running {
-            photo_forward,
+            media_forward,
             batch,
             emitted_batch: None,
             kind,
@@ -841,7 +934,7 @@ impl Uploads {
             return Ok(());
         };
         if job
-            .photo_forward
+            .media_forward
             .as_ref()
             .is_some_and(|r| super::forward::normal_scope_revision(&events.privacy, r).is_none())
             || !permits_upload(events, &job.thread, job.kind)
@@ -859,7 +952,7 @@ impl Uploads {
                     let target = Target::from_thread(&job.thread)?;
                     let mut probe_error = None;
                     let verification =
-                        match if job.photo_forward.is_some() {
+                        match if job.media_forward.is_some() {
                             ThreadKind::Direct
                         } else {
                             target.kind
@@ -928,7 +1021,7 @@ impl Uploads {
                 pending.result.take().expect("completed probe")?;
                 anyhow::ensure!(
                     !job.cancel.load(Ordering::Acquire)
-                        && job.photo_forward.as_ref().is_none_or(|r| {
+                        && job.media_forward.as_ref().is_none_or(|r| {
                             super::forward::normal_scope_revision(&events.privacy, r).is_some()
                         })
                         && permits_upload(events, &job.thread, job.kind)
@@ -937,11 +1030,13 @@ impl Uploads {
                             .is_some_and(|c| c.decoder.authenticated()),
                     "Upload cancelled"
                 );
-                if job.photo_forward.is_some() {
+                if job.media_forward.is_some() {
                     let account = events.account.clone();
                     let id = pending.request.id;
-                    db.call_with(StorageOperation::PrepareOutgoing, move |s| {
-                        s.photo_forward_valid(&account, id)
+                    let kind = job.kind;
+                    db.call_with(StorageOperation::PrepareOutgoing, move |s| match kind {
+                        TransferKind::File => s.file_forward_valid(&account, id),
+                        _ => s.photo_forward_valid(&account, id),
                     })
                     .await?;
                 }
@@ -950,11 +1045,14 @@ impl Uploads {
                     let id = pending.request.id;
                     let kind = job.kind;
                     let thread = job.thread.clone();
-                    let photo_forward = job.photo_forward.is_some();
+                    let media_forward = job.media_forward.is_some();
                     Ok(Some(
                         db.call_with(StorageOperation::PrepareOutgoing, move |s| {
-                            if photo_forward {
-                                s.begin_photo_forward(&account, id)
+                            if media_forward {
+                                match kind {
+                                    TransferKind::File => s.begin_file_forward(&account, id),
+                                    _ => s.begin_photo_forward(&account, id),
+                                }
                             } else {
                                 match kind {
                                     TransferKind::File => s.begin_attachment_dispatch(&account, id),
@@ -984,13 +1082,18 @@ impl Uploads {
         let progress = *job.progress.borrow_and_update();
         let position = progress.batch;
         if intermediate_progress(
-            job.batch.or(job.photo_forward.as_ref().map(|_| 1)),
+            job.batch.or(job.media_forward.as_ref().map(|_| 1)),
             progress,
         ) && (job.emitted != Some((progress.phase, progress.uploaded))
             || position != job.emitted_batch)
         {
-            if let Some(request) = &job.photo_forward {
-                photo_forward::progress_event(events, request, progress).await?;
+            if let Some(request) = &job.media_forward {
+                match job.kind {
+                    TransferKind::File => {
+                        file_forward::progress_event(events, request, progress).await?
+                    }
+                    _ => photo_forward::progress_event(events, request, progress).await?,
+                }
             } else {
                 emit_job(
                     events,
@@ -1009,7 +1112,7 @@ impl Uploads {
         if job.task.is_finished() {
             let job = self.running.take().expect("finished upload");
             let outcome = job.task.await.unwrap_or(Outcome {
-                photo_forward: None,
+                media_forward: None,
                 phase: FileTransferPhase::Unknown,
                 accepted: Vec::new(),
                 message: Some("Tác vụ gửi đã dừng. Kiểm tra hội thoại trước khi gửi lại.".into()),
@@ -1052,12 +1155,13 @@ impl Uploads {
                     }
                 }
             }
-            if let Some(request) = &job.photo_forward {
-                photo_forward::finished(
+            if let Some(request) = &job.media_forward {
+                forward_finished(
+                    job.kind,
                     events,
                     request,
                     outcome
-                        .photo_forward
+                        .media_forward
                         .unwrap_or(PhotoForwardOutcome::Unknown),
                 )
                 .await?;
@@ -1212,6 +1316,32 @@ pub(super) struct Snapshot {
     pub checksum: String,
     pub size: u64,
 }
+fn anonymous_snapshot_file(profile: &Profile) -> Result<File> {
+    let path = profile
+        .paths
+        .cache_dir
+        .join(format!(".upload-{}", crate::domain::local_message_id()?));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+async fn forward_finished(
+    kind: TransferKind,
+    events: &Events,
+    request: &super::forward::ForwardRequest,
+    outcome: PhotoForwardOutcome,
+) -> Result<()> {
+    match kind {
+        TransferKind::File => file_forward::finished(events, request, outcome).await,
+        _ => photo_forward::finished(events, request, outcome).await,
+    }
+}
 fn identity(meta: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
     (
         meta.dev(),
@@ -1241,19 +1371,7 @@ pub(super) fn snapshot(
             && attachment.matches_metadata(&before),
         "Selected file changed"
     );
-    let path = profile
-        .paths
-        .cache_dir
-        .join(format!(".upload-{}", crate::domain::local_message_id()?));
-    let mut output = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)?;
-    // Anonymous file-backed snapshot: cancellation, errors and crashes cannot leave file data in cache.
-    std::fs::remove_file(&path)?;
+    let mut output = anonymous_snapshot_file(profile)?;
     let mut hash = Md5::new();
     let mut total = 0;
     let mut buffer = [0u8; 64 * 1024];
@@ -1296,6 +1414,13 @@ async fn run(
 ) -> Outcome {
     let total = input.size();
     let photos = match input {
+        UploadJob::FileForward(request) => {
+            return file_forward::run(
+                profile, session, db, client, request, cancel, progress, requests, cache,
+            )
+            .await;
+        }
+
         UploadJob::PhotoForward(request) => {
             return photo_forward::run(
                 profile,
@@ -1332,7 +1457,7 @@ async fn run(
             {
                 let _ = diagnostic(&error, LiveStage::Storage);
                 return Outcome {
-                    photo_forward: None,
+                    media_forward: None,
                     phase: FileTransferPhase::Failed,
                     accepted: Vec::new(),
                     message: Some(
@@ -1378,7 +1503,7 @@ async fn run(
                 }
                 if result.phase != FileTransferPhase::Accepted {
                     return Outcome {
-                        photo_forward: None,
+                        media_forward: None,
                         phase: result.phase,
                         accepted,
                         message: result.message.map(str::to_owned),
@@ -1395,7 +1520,7 @@ async fn run(
                 total,
             });
             return Outcome {
-                photo_forward: None,
+                media_forward: None,
                 phase: FileTransferPhase::Accepted,
                 accepted,
                 message: None,
@@ -1426,7 +1551,7 @@ async fn run(
             )
             .await;
             return Outcome {
-                photo_forward: None,
+                media_forward: None,
                 phase: result.phase,
                 accepted: result
                     .accepted
@@ -1452,7 +1577,7 @@ async fn run(
     {
         let _ = diagnostic(&error, LiveStage::Storage);
         return Outcome {
-            photo_forward: None,
+            media_forward: None,
             phase: FileTransferPhase::Failed,
             accepted: Vec::new(),
             message: Some(
@@ -1523,7 +1648,7 @@ async fn run(
                 )
             };
             return Outcome {
-                photo_forward: None,
+                media_forward: None,
                 phase,
                 accepted,
                 message: Some(message),
@@ -1531,7 +1656,7 @@ async fn run(
         }
     }
     Outcome {
-        photo_forward: None,
+        media_forward: None,
         phase: FileTransferPhase::Accepted,
         accepted,
         message: None,
@@ -1617,7 +1742,7 @@ async fn run_voice(
         Ok(())
     }.await;
     let accepted = || Outcome {
-        photo_forward: None,
+        media_forward: None,
         phase: FileTransferPhase::Accepted,
         accepted: Vec::new(),
         message: Some("Zalo đã nhận tin nhắn thoại.".into()),
@@ -1668,7 +1793,7 @@ async fn run_voice(
         )
     };
     Outcome {
-        photo_forward: None,
+        media_forward: None,
         phase,
         accepted: Vec::new(),
         message: Some(message.into()),
@@ -1788,6 +1913,11 @@ async fn run_one(
         };
         let chunk_size=session.config().file_chunk_size;let total=source.size.div_ceil(chunk_size as u64);
         let mut file_resource=None;let mut photo_resource=None;let mut uploaded=0u64;
+        if kind==TransferKind::File {
+            let(file_id,url)=file_resource::upload(&client,&session,&target,&name,id,&source,&cancel,&cache,|phase,bytes|report(phase,bytes,source.size)).await?;
+            file_resource=Some((file_id,Some(url)));
+            uploaded=source.size;
+        } else {
         for index in 1..=total {
             anyhow::ensure!(!cancel.load(Ordering::Acquire),"Upload cancelled");
             let wanted=(source.size-uploaded).min(chunk_size as u64) as usize;let mut bytes=vec![0;wanted];
@@ -1812,12 +1942,13 @@ async fn run_one(
             if finished{anyhow::ensure!(index==total||payload.get("error_code").and_then(Value::as_i64)==Some(1),"Premature resource completion");break}
             anyhow::ensure!(index<total,"Missing resource completion");
         }
+        }
         report(FileTransferPhase::WaitingForResource, uploaded, source.size);
         let account=session.account_id().to_owned();
         match &input {
             UploadInput::File(_)=>{
                 let(file_id,url)=file_resource.ok_or(WireError::Invalid)?;
-                let url=if let Some(url)=url{url}else{tokio::time::timeout(Duration::from_secs(wire_upload::RESOURCE_TTL_SECS),async{loop{anyhow::ensure!(!cancel.load(Ordering::Acquire),"Upload cancelled");if let Some(url)=cache.lock().ok().and_then(|c|c.get(&file_id)){break Ok::<_,anyhow::Error>(url)}tokio::time::sleep(Duration::from_millis(50)).await;}}).await??};
+                let url=url.ok_or(WireError::Invalid)?;
                 let extension=wire_upload::source_extension(&name);let parameters=wire_upload::message_parameters(&target,&name,&extension,source.size,&source.checksum,id,session.imei(),&file_id,&url)?;
                 let content=wire_upload::media_content(&name,&extension,source.size,&source.checksum,&url)?;
                 let resource=AttachmentResource{file_id,file_url:url,checksum:source.checksum.clone(),parameters,content};db.call_with(StorageOperation::PrepareOutgoing,move|s|s.attachment_resource_ready(&account,id,&resource)).await?;

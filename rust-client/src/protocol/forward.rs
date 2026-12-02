@@ -1,6 +1,6 @@
 //! Single-recipient ordinary text forwarding and its client-ID-bound response.
 use super::messaging::{
-    id_string, numeric_id, service_code, SendAck, Target, ThreadKind, WireError,
+    self, id_string, numeric_id, service_code, SendAck, Target, ThreadKind, WireError,
 };
 use crate::domain::{canonical_plain_text, Message, MAX_TEXT_BYTES};
 use md5::{Digest, Md5};
@@ -33,6 +33,12 @@ pub(crate) struct ForwardReference {
 pub(crate) enum ForwardMarker {
     Ordinary,
     PhotoSource {
+        client_id: Option<String>,
+        eligible: Option<bool>,
+        forwarded: bool,
+        reference: Option<ForwardReference>,
+    },
+    FileSource {
         client_id: Option<String>,
         eligible: Option<bool>,
         forwarded: bool,
@@ -129,6 +135,45 @@ impl ForwardReference {
         })
     }
 
+    /// Reference identity only. The store separately verifies authenticated
+    /// immutable ordinary FILE metadata, visibility and the absence of a forward.
+    /// This leaves the text and photo constructors' eligibility unchanged.
+    pub(crate) fn from_file_source(message: &Message) -> Result<Self, WireError> {
+        if !message.file_forward_candidate()
+            || message.sticker.is_some()
+            || !message.mentions.is_empty()
+            || !(1..=MAX_CLIENT_ID as i64).contains(&message.sent_at_ms)
+        {
+            return Err(WireError::Unsupported);
+        }
+        numeric_id(&message.account_id)?;
+        numeric_id(&message.id)?;
+        numeric_id(&message.sender)?;
+        let source = Target::from_thread(&message.thread_id)?;
+        if source.kind != ThreadKind::Direct {
+            return Err(WireError::Unsupported);
+        }
+        let cli = message
+            .source_client_id
+            .as_deref()
+            .ok_or(WireError::Unsupported)?;
+        numeric_id(cli)?;
+        let mut digest = Md5::new();
+        digest.update(cli.as_bytes());
+        digest.update(message.sender.as_bytes());
+        digest.update(source.remote_id.as_bytes());
+        let root = ForwardRoot {
+            id: format!("{:x}", digest.finalize()),
+            ts: message.sent_at_ms,
+            log_src_type: 1,
+        };
+        Ok(Self {
+            source: root.clone(),
+            fw_lvl: 1,
+            root_msg_ref: root,
+        })
+    }
+
     /// Classify incoming top-level reference metadata without treating an
     /// unrecognized or malformed forward reference as an ordinary text echo.
     pub(crate) fn from_wire(reference: &Value) -> Result<Option<Self>, WireError> {
@@ -157,6 +202,75 @@ fn valid_root(root: &ForwardRoot) -> bool {
         && root.id.bytes().all(|byte| byte.is_ascii_hexdigit())
         && (1..=MAX_CLIENT_ID as i64).contains(&root.ts)
         && root.log_src_type <= 5
+}
+
+/// An authenticated ordinary receipt, not the mforward result array or E2EE ACK.
+pub(crate) fn single_media_ack(
+    payload: &Value,
+    target: &Target,
+    client_id: u64,
+) -> Result<SendAck, WireError> {
+    if !(1..=MAX_CLIENT_ID).contains(&client_id) {
+        return Err(WireError::Invalid);
+    }
+    numeric_id(&target.remote_id)?;
+    messaging::service_code(payload)?;
+    let data = payload
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or(WireError::Invalid)?;
+    if [
+        "grids",
+        "toIds",
+        "success",
+        "failed",
+        "minGlobalMsgId",
+        "id",
+        "globalMsgId",
+        "messageId",
+        "error",
+    ]
+    .iter()
+    .any(|name| data.get(*name).is_some_and(|v| !v.is_null()))
+    {
+        return Err(WireError::Invalid);
+    }
+    for name in ["clientId", "cliMsgId"] {
+        if let Some(value) = data.get(name) {
+            if id_string(value)? != client_id.to_string() {
+                return Err(WireError::Invalid);
+            }
+        }
+    }
+    let recipient_names: &[&str] = match target.kind {
+        ThreadKind::Direct => &["toId", "toid", "toUid", "idTo"],
+        ThreadKind::Group => &["grid"],
+    };
+    let wrong_kind_names: &[&str] = match target.kind {
+        ThreadKind::Direct => &["grid"],
+        ThreadKind::Group => &["toId", "toid", "toUid", "idTo"],
+    };
+    if wrong_kind_names
+        .iter()
+        .any(|name| data.get(*name).is_some_and(|v| !v.is_null()))
+    {
+        return Err(WireError::Invalid);
+    }
+    for name in recipient_names {
+        if let Some(value) = data.get(*name) {
+            if id_string(value)? != target.remote_id {
+                return Err(WireError::Invalid);
+            }
+        }
+    }
+    let result = messaging::send_ack(payload)?;
+    if result
+        .timestamp_ms
+        .is_none_or(|ts| ts <= 0 || ts > MAX_CLIENT_ID as i64)
+    {
+        return Err(WireError::Invalid);
+    }
+    Ok(result)
 }
 
 pub(crate) fn parameters(

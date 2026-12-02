@@ -247,6 +247,28 @@ impl Projection {
                 *detail = None;
                 *outcome = PollOptionOutcome::Unavailable;
             }
+            LiveEvent::FileForwardTargets {
+                source_thread,
+                entries,
+                failed,
+                ..
+            }
+            | LiveEvent::PhotoForwardTargets {
+                source_thread,
+                entries,
+                failed,
+                ..
+            } => {
+                if !self.confirmed
+                    || self.status != LivePrivacyStatus::Ready
+                    || self.hidden.contains(source_thread)
+                {
+                    entries.clear();
+                    *failed = true;
+                } else {
+                    entries.retain(|entry| !self.hidden.contains(&entry.thread_id));
+                }
+            }
             LiveEvent::Avatars { avatars, .. } => {
                 avatars.retain(|entry| self.permits(&entry.thread_id))
             }
@@ -740,6 +762,76 @@ impl Privacy {
 #[cfg(test)]
 mod avatar_tests {
     use super::*;
+    #[test]
+    fn queued_media_forward_catalogs_follow_current_confirmed_privacy() {
+        for photo in [false, true] {
+            let event = || {
+                let entries = vec![crate::store::forward::ForwardTarget {
+                    thread_id: "d:22".into(),
+                    title: "Synthetic friend".into(),
+                }];
+                if photo {
+                    LiveEvent::PhotoForwardTargets {
+                        account_id: "11".into(),
+                        generation: 9,
+                        source_thread: "d:33".into(),
+                        source_message_id: "910".into(),
+                        query: "friend".into(),
+                        entries,
+                        failed: false,
+                    }
+                } else {
+                    LiveEvent::FileForwardTargets {
+                        account_id: "11".into(),
+                        generation: 9,
+                        source_thread: "d:33".into(),
+                        source_message_id: "910".into(),
+                        query: "friend".into(),
+                        entries,
+                        failed: false,
+                    }
+                }
+            };
+            let check = |policy: &Projection, empty, failed_expected| match policy
+                .event(event())
+                .unwrap()
+            {
+                LiveEvent::PhotoForwardTargets {
+                    entries,
+                    failed,
+                    generation,
+                    query,
+                    ..
+                }
+                | LiveEvent::FileForwardTargets {
+                    entries,
+                    failed,
+                    generation,
+                    query,
+                    ..
+                } => {
+                    assert_eq!(generation, 9);
+                    assert_eq!(query, "friend");
+                    assert_eq!(entries.is_empty(), empty);
+                    assert_eq!(failed, failed_expected);
+                }
+                _ => unreachable!(),
+            };
+            let mut policy = Projection::default();
+            check(&policy, true, true);
+            policy.confirmed = true;
+            check(&policy, false, false);
+            policy.hidden.insert("d:22".into());
+            check(&policy, true, false);
+            policy.hidden.clear();
+            policy.hidden.insert("d:33".into());
+            policy.unlocked = Some("d:33".into());
+            check(&policy, true, true);
+            policy.hidden.clear();
+            policy.status = LivePrivacyStatus::Failed;
+            check(&policy, true, true);
+        }
+    }
     #[test]
     fn late_avatar_metadata_is_filtered_against_current_hidden_lease() {
         let mut state = Projection {

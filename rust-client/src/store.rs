@@ -27,6 +27,7 @@ mod group_history;
 mod group_pins;
 #[cfg(feature = "messaging")]
 pub(crate) use group_pins::PinSource;
+pub(crate) mod file_forward;
 mod mention;
 pub mod message_content;
 mod message_info;
@@ -52,7 +53,7 @@ mod voices;
 pub(crate) use sticker_send::Reservation as StickerReservation;
 
 pub const MAX_REFRESH_MESSAGES: usize = 50;
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 /// One received message with optional outbox hint and complete rich sidecars.
 /// The immutable metadata commits with its message and receive cursor.
@@ -499,6 +500,7 @@ impl MessageStore {
         attachments::initialize(&conn)?;
         photos::initialize(&conn)?;
         photo_forward::initialize(&conn)?;
+        file_forward::initialize(&conn)?;
         voices::initialize(&conn)?;
         read_state::initialize(&conn)?;
         forward::initialize(&conn)?;
@@ -1287,6 +1289,12 @@ impl MessageStore {
                 None
             };
             #[cfg(feature = "messaging")]
+            let bound_file_forward = if !recalled && info.is_none() && quote.is_none() {
+                file_forward::reconcile_received(&tx, m, client_id.as_deref(), media, _marker)?
+            } else {
+                None
+            };
+            #[cfg(feature = "messaging")]
             let bound_forward = if !recalled && info.is_none() && media.is_none() && quote.is_none()
             {
                 forward::reconcile_received(&tx, m, client_id.as_deref(), _marker)?
@@ -1295,6 +1303,7 @@ impl MessageStore {
             };
             #[cfg(feature = "messaging")]
             let is_forwarded = bound_photo_forward.is_some()
+                || bound_file_forward.is_some()
                 || bound_forward.is_some()
                 || matches!(
                     _marker,
@@ -1454,17 +1463,18 @@ impl MessageStore {
                 }
             }
             #[cfg(feature = "messaging")]
-            let forward_enriched = if let Some(reference) = bound_photo_forward {
-                forward::persist(&tx, m, &ForwardMarker::Parsed(reference))?
-            } else {
-                match (bound_forward, _marker.filter(|_| !recalled)) {
-                    (Some(bound), _) => {
-                        forward::persist(&tx, m, &ForwardMarker::Parsed(bound.reference))?
+            let forward_enriched =
+                if let Some(reference) = bound_photo_forward.or(bound_file_forward) {
+                    forward::persist(&tx, m, &ForwardMarker::Parsed(reference))?
+                } else {
+                    match (bound_forward, _marker.filter(|_| !recalled)) {
+                        (Some(bound), _) => {
+                            forward::persist(&tx, m, &ForwardMarker::Parsed(bound.reference))?
+                        }
+                        (_, Some(marker)) => forward::persist(&tx, m, marker)?,
+                        _ => false,
                     }
-                    (_, Some(marker)) => forward::persist(&tx, m, marker)?,
-                    _ => false,
-                }
-            };
+                };
             #[cfg(not(feature = "messaging"))]
             let forward_enriched = false;
             let quote_enriched = message_reply::persist(&tx, m, quote)?;
@@ -1474,6 +1484,7 @@ impl MessageStore {
                     matches!(media.kind(), MediaKind::Photo | MediaKind::File)
                 }))
                 || photo_forward::recall_source(&tx, m, m.source_client_id.as_deref())?
+                || file_forward::recall_source(&tx, m, m.source_client_id.as_deref())?
             {
                 recall::materialize_pending_media(&tx, m)?
             } else {

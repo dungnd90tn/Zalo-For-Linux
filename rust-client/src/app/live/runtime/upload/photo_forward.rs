@@ -105,7 +105,7 @@ pub(super) async fn run(
         authorize_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
         let source_target=Target::from_thread(&request.source_thread)?;
         let destination_target=Target::from_thread(&request.target_thread)?;
-        tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_photo_forward_ttl(&client,&session,&source_target,&destination_target)=>{result?;}};
+        tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&destination_target)=>{result?;}};
         let url=crate::app::media::thumbnail_url(&source.url).map_err(|_|WireError::Unsupported)?;
         // No account cookie or bearer data is sent to the CDN. Redirects are
         // disabled by the runtime client, and no remote URL comes from the UI.
@@ -183,7 +183,7 @@ pub(super) async fn run(
         let resource_size=resource_size(&urls,photo.size_bytes())?;
         db.call_with(StorageOperation::PrepareOutgoing,move|s|s.photo_forward_resource(&account,id,&parameters,&content,resource_size)).await?;
         report(FileTransferPhase::Finalizing,uploaded,photo.size_bytes());
-        let (source_ttl,target_ttl)=tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_photo_forward_ttl(&client,&session,&source_target,&destination_target)=>result?};
+        let (source_ttl,target_ttl)=tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&destination_target)=>result?};
         let (canonical,final_visibility)=authorize_destination(&client,&session,&privacy,&request,&requests,&cancel,id,true).await?;
         anyhow::ensure!(visibility==final_visibility,"Photo forwarding visibility changed");
         let canonical=canonical.ok_or(WireError::Invalid)?;
@@ -207,7 +207,7 @@ pub(super) async fn run(
             phase: FileTransferPhase::Accepted,
             accepted: vec![message_id],
             message: None,
-            photo_forward: Some(PhotoForwardOutcome::Accepted),
+            media_forward: Some(PhotoForwardOutcome::Accepted),
         },
         Err(error) => {
             let rejection = wire_error(&error)
@@ -228,7 +228,7 @@ pub(super) async fn run(
                         phase: FileTransferPhase::Accepted,
                         accepted: vec![message_id],
                         message: None,
-                        photo_forward: Some(PhotoForwardOutcome::Accepted),
+                        media_forward: Some(PhotoForwardOutcome::Accepted),
                     };
                 }
             }
@@ -244,7 +244,7 @@ pub(super) async fn run(
                 PhotoForwardOutcome::Unavailable
             };
             Outcome {
-                photo_forward: Some(outcome),
+                media_forward: Some(outcome),
                 phase: FileTransferPhase::Failed,
                 accepted: Vec::new(),
                 message: None,

@@ -2,7 +2,7 @@
 use super::{
     client::ClientType,
     forward::ForwardReference,
-    messaging::{self, id_string, numeric_id, SendAck, Target, ThreadKind, WireError},
+    messaging::{self, numeric_id, SendAck, Target, ThreadKind, WireError},
     photo::PhotoUrls,
     upload,
 };
@@ -178,69 +178,9 @@ pub(crate) fn validate_stored(
     Ok(())
 }
 
-/// An authenticated ordinary receipt, not the mforward result array or E2EE ACK.
+/// The FILE single-forward receipt is shared by ordinary photos and files.
 pub(crate) fn ack(payload: &Value, target: &Target, client_id: u64) -> Result<SendAck, WireError> {
-    if !(1..=MAX_CLIENT_ID).contains(&client_id) {
-        return Err(WireError::Invalid);
-    }
-    numeric_id(&target.remote_id)?;
-    messaging::service_code(payload)?;
-    let data = payload
-        .get("data")
-        .and_then(Value::as_object)
-        .ok_or(WireError::Invalid)?;
-    if [
-        "grids",
-        "toIds",
-        "success",
-        "failed",
-        "minGlobalMsgId",
-        "id",
-        "globalMsgId",
-        "messageId",
-        "error",
-    ]
-    .iter()
-    .any(|name| data.get(*name).is_some_and(|v| !v.is_null()))
-    {
-        return Err(WireError::Invalid);
-    }
-    for name in ["clientId", "cliMsgId"] {
-        if let Some(value) = data.get(name) {
-            if id_string(value)? != client_id.to_string() {
-                return Err(WireError::Invalid);
-            }
-        }
-    }
-    let recipient_names: &[&str] = match target.kind {
-        ThreadKind::Direct => &["toId", "toid", "toUid", "idTo"],
-        ThreadKind::Group => &["grid"],
-    };
-    let wrong_kind_names: &[&str] = match target.kind {
-        ThreadKind::Direct => &["grid"],
-        ThreadKind::Group => &["toId", "toid", "toUid", "idTo"],
-    };
-    if wrong_kind_names
-        .iter()
-        .any(|name| data.get(*name).is_some_and(|v| !v.is_null()))
-    {
-        return Err(WireError::Invalid);
-    }
-    for name in recipient_names {
-        if let Some(value) = data.get(*name) {
-            if id_string(value)? != target.remote_id {
-                return Err(WireError::Invalid);
-            }
-        }
-    }
-    let result = messaging::send_ack(payload)?;
-    if result
-        .timestamp_ms
-        .is_none_or(|ts| ts <= 0 || ts > MAX_CLIENT_ID as i64)
-    {
-        return Err(WireError::Invalid);
-    }
-    Ok(result)
+    super::forward::single_media_ack(payload, target, client_id)
 }
 
 #[cfg(test)]

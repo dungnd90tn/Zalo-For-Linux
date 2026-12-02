@@ -300,7 +300,8 @@ mod live {
             || prior.actor != message.sender
             || prior.source_client.as_deref() != Some(client)
             || (owned_media(conn, message)?.is_none()
-                && !super::super::photo_forward::recall_source(conn, message, Some(client))?)
+                && !super::super::photo_forward::recall_source(conn, message, Some(client))?
+                && !super::super::file_forward::recall_source(conn, message, Some(client))?)
         {
             return Ok(None);
         }
@@ -580,7 +581,7 @@ mod live {
         let mut previous = tombstone(conn, account, thread, id)?;
         let mut original = original(conn, account, thread, id)?;
         let mut media = None;
-        let mut incoming_photo = false;
+        let mut incoming_source = false;
         if group
             && original.is_none()
             && (client.is_none()
@@ -593,9 +594,10 @@ mod live {
                 return Ok(None);
             }
             media = owned_media(conn, message)?;
-            incoming_photo = super::super::photo_forward::recall_source(conn, message, client)?;
+            incoming_source = super::super::photo_forward::recall_source(conn, message, client)?
+                || super::super::file_forward::recall_source(conn, message, client)?;
             if media.is_none()
-                && !incoming_photo
+                && !incoming_source
                 && previous.as_ref().is_none_or(|prior| !prior.materialized)
                 && message_media::exists(conn, message)?
             {
@@ -607,7 +609,7 @@ mod live {
                     && actor != account
                     && client.is_some()
                     && message_media::load(conn, account, thread, id)?
-                        .is_some_and(|raw| raw.kind() == MediaKind::Photo)
+                        .is_some_and(|raw| matches!(raw.kind(), MediaKind::Photo | MediaKind::File))
                 {
                     conn.execute("INSERT INTO recall_tombstones VALUES(?1,?2,?3,?4,?5,?6,unixepoch('now')*1000,0) ON CONFLICT(account_id,thread_id,message_id) DO NOTHING",params![account,thread,id,actor,client,time])?;
                     bound_pending(conn, account)?;
@@ -637,7 +639,7 @@ mod live {
             // replace it. Never change an already materialized tombstone.
             let bound_original = match &original {
                 Some(_) if group => previous.as_ref().is_some_and(|prior| !prior.materialized),
-                Some(message) => media.is_some() || incoming_photo || ordinary(conn, message)?,
+                Some(message) => media.is_some() || incoming_source || ordinary(conn, message)?,
                 None => false,
             };
             if !bound_original {
@@ -653,7 +655,7 @@ mod live {
             if !group
                 && previous.is_none()
                 && media.is_none()
-                && !incoming_photo
+                && !incoming_source
                 && !ordinary(conn, message)?
             {
                 return Ok(None);
@@ -683,9 +685,10 @@ mod live {
         if let Some(message) = &mut original {
             if let Some(kind) = media {
                 scrub_owned_media(conn, message, kind)?;
-            } else if incoming_photo {
+            } else if incoming_source {
                 conn.execute("DELETE FROM message_media WHERE account_id=?1 AND thread_id=?2 AND message_id=?3",params![account,thread,id])?;
                 conn.execute("UPDATE photo_forward_sources SET eligible=0 WHERE account_id=?1 AND thread_id=?2 AND message_id=?3",params![account,thread,id])?;
+                conn.execute("UPDATE file_forward_sources SET eligible=0 WHERE account_id=?1 AND thread_id=?2 AND message_id=?3",params![account,thread,id])?;
             }
             conn.execute(
                 "UPDATE messages SET body=?5 WHERE account_id=?1 AND thread_id=?2 AND message_id=?3 AND sender=?4",

@@ -86,11 +86,75 @@ Execution results and synthetic UI checks are recorded in
 [VALIDATION.md](VALIDATION.md#sequential-multiple-file-sending).
 No live account is used by these fixtures.
 
+## Forwarding one stored ordinary file
+
+The native preview can forward one stored ordinary file of at most **100 MiB**
+from a direct conversation to one verified, unblocked friend. This is a separate
+FILE single-forward path, not a text `mforward` or a new local-file send. Source
+eligibility binds authenticated account/thread/message/sender/client IDs, timestamp,
+complete media and explicit ordinary `ttl: 0`. Both direct peers need complete
+fresh 563 encryption checks and ordinary conversation TTL snapshots before the
+source download and again before final dispatch. Current privacy, source identity
+and friend eligibility are checked at worker boundaries.
+
+This first scope accepts a nonempty filename, positive size and lowercase MD5,
+ordinary `fType: 1` or its source-supported absence, optional empty `checksumSha`
+and empty-object `fdata`. Source parameters can be an object or JSON string; the
+original numeric/string size and optional-field presence are preserved. Group
+sources/destinations, multiple recipients, folders, cloud/encrypted files,
+thumbnails, nonempty descriptions/checksumSha, rich `fdata`, source `fileId` and
+unknown metadata remain unsupported. A source with a later `fileId`-enriched
+payload can therefore be ineligible even when the file card still displays.
+Expired-link renewal and clone-by-stored-URL branches are not implemented.
+
+The worker streams an approved HTTPS CDN response without account cookies,
+authorization headers or redirects into an immediately unlinked mode-0600
+snapshot. It requires HTTP 200 without a byte range, checks exact source size and
+MD5, and refuses overflow or changed bytes before uploading. Disk writes use
+bounded asynchronous blocks; the whole file is not buffered in RAM. Headers have
+a 15-second deadline, body reads a 30-second idle deadline and the request a
+300-second total limit. Cancellation interrupts stalled headers or body reads.
+
+Ordinary sends and forwards share only the bounded chunk/resource upload helper.
+After reupload, forwarding uses `/api/message/forward`, numeric `msgType: 1`,
+`toId`, `imei`, `ttl: 0`, the source-derived reference/decor log and serialized
+`msgInfo`. Its file fields are `url`, normalized `fileName`, `extension`,
+`checksum`, original `size`, ordinary `fType` and serialized preserved `params`.
+The ordinary upload final `/api/message/asyncfile/msg` is never submitted by this
+path. The independent source oracle executes the original content, filename,
+reference and request builders; invented receipt cases verify the ordinary
+response reader, not the real service's ACK shape.
+
+Schema **34** adds `file_forward_sources` and `file_forward_outbox`. It preserves
+existing history and photo-forward records without backfilling arbitrary cached
+file eligibility. An exact accepted native ordinary-file ledger entry with a
+positive matching server timestamp can provide source proof; uncertain sends,
+changed canonical metadata and explicit source revocation cannot use this fallback.
+Older binaries refuse a profile upgraded to schema 34.
+
+The typed ledger binds source fingerprint, recipient, reference, immutable final
+parameters/hash, canonical file and fresh upload ID. An ordinary HTTP receipt or
+matching authenticated own push can settle it. Only the known matching fresh
+`fileId` enrichment and object/string parameter representation are normalized for
+echo comparison; the first complete server media remains intact across replay,
+ACK ordering and restart. Dispatch, echo reconciliation and known-receipt repair
+revalidate the stored typed intent. Source recall revokes unsent work; a known
+receipt can still be repaired locally after source recall or privacy changes.
+
+The one-active-transfer guard covers ordinary files, photos, albums, voice and
+media forwarding. Cancel before dispatch is distinct from an uncertain final
+send. Unknown delivery and accepted-but-not-locally-confirmed states block
+automatic retries and survive restart. The native picker requires an explicit
+**Chuyển tiếp (1)** click; selection, Enter and IME commit never send. Text drafts
+remain separate. Verification results belong in [VALIDATION.md](VALIDATION.md);
+real-service acceptance remains pending.
+
 ## Remaining scope
 
 Cloud files above 100 MiB, resumable transfer, folder upload and encrypted file
-sending remain unavailable. Forwarding an existing file remains pending and is
-separate from uploading a newly selected source. The bounded direct-source JPEG path to one friend or eligible ordinary group is
+sending remain unavailable. File forwarding outside the single ordinary direct
+scope above remains pending and is separate from uploading a newly selected source.
+The bounded direct-source JPEG path to one friend or eligible ordinary group is
 described in [ordinary direct-photo forwarding](PROTOCOL_MEDIA.md#ordinary-direct-photo-forwarding);
 group sources, multiple recipients, albums and encrypted-photo forwarding remain pending.
 

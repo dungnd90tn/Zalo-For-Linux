@@ -259,6 +259,31 @@ impl Message {
             && matches!(&self.media, Some(MediaDescriptor::Photo(photo)) if photo.original_url.as_deref().is_some_and(|url| url.starts_with("https://") || url.starts_with("http://")) && photo.album.is_none())
     }
 
+    /// Presentation candidate only; authenticated raw metadata and current
+    /// source/destination permissions are proved again by the storage worker.
+    pub fn file_forward_candidate(&self) -> bool {
+        self.thread_id.strip_prefix("d:").is_some_and(|peer| {
+            reply::valid_source_id(peer)
+                && peer != self.account_id
+                && (self.sender == peer || self.sender == self.account_id)
+        }) && reply::valid_source_id(&self.account_id)
+            && reply::valid_source_id(&self.id)
+            && self
+                .source_client_id
+                .as_deref()
+                .is_some_and(reply::valid_source_id)
+            && !self.recalled
+            && self.expires_at_ms.is_none()
+            && self.quote.is_none()
+            && self.sticker.is_none()
+            && self.mentions.is_empty()
+            && matches!(&self.media, Some(MediaDescriptor::File(file)) if !file.encrypted
+                && !file.is_folder && file.size_bytes.is_some_and(|n| (1..=MAX_DIRECT_FILE_BYTES).contains(&n))
+                && !file.title.trim().is_empty() && file.title.len() <= 255
+                && !file.title.chars().any(|c| c.is_control() || matches!(c, '/' | '\\'))
+                && file.url.as_deref().is_some_and(|url| url.starts_with("https://")))
+    }
+
     pub fn is_recalled(&self) -> bool {
         self.recalled
     }

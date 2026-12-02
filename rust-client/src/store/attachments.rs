@@ -103,6 +103,7 @@ pub(super) fn upload_active(conn: &Connection, account: &str) -> Result<bool> {
             SELECT 1 FROM attachment_outbox WHERE account_id=?1 AND state IN ('uploading','resource_ready','sending')
             UNION ALL SELECT 1 FROM photo_outbox WHERE account_id=?1 AND state IN ('uploading','resource_ready','sending')
             UNION ALL SELECT 1 FROM photo_forward_outbox WHERE account_id=?1 AND state IN ('preparing','resource_ready','sending')
+            UNION ALL SELECT 1 FROM file_forward_outbox WHERE account_id=?1 AND state IN ('preparing','resource_ready','sending')
             UNION ALL SELECT 1 FROM voice_outbox WHERE account_id=?1 AND state IN ('prepared','sending')
         )",
         [account],
@@ -428,6 +429,29 @@ fn final_resource(conn: &Connection, account: &str, client: u64) -> Result<Final
     })
 }
 
+/// An accepted native ordinary upload can prove its exact source without
+/// inventing eligibility for arbitrary cached files or unresolved sends.
+#[cfg(feature = "messaging")]
+pub(super) fn accepted_forward_source(
+    conn: &Connection,
+    message: &Message,
+    raw: &MediaMessageContent,
+) -> Result<bool> {
+    let Some(client) = message
+        .source_client_id
+        .as_deref()
+        .filter(|_| message.sender == message.account_id)
+    else {
+        return Ok(false);
+    };
+    let bound:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM attachment_outbox WHERE account_id=?1 AND thread_id=?2 AND server_id=?3 AND client_id=?4 AND state='accepted' AND server_ts=?5 AND server_ts>0)",params![message.account_id,message.thread_id,message.id,client,message.sent_at_ms],|r|r.get(0))?;
+    if !bound {
+        return Ok(false);
+    }
+    let resource = final_resource(conn, &message.account_id, client.parse()?)?;
+    Ok(resource.thread == message.thread_id && resource.content.as_json() == raw.as_json())
+}
+
 impl MessageStore {
     /// Check the whole explicit batch before sending its prefix. A later unresolved
     /// member must not cause already accepted earlier files to be sent again.
@@ -595,7 +619,8 @@ impl MessageStore {
         );
         ensure!(self.conn.execute("UPDATE attachment_outbox SET state=CASE WHEN state='accepted' THEN state ELSE 'acknowledged' END,server_id=?3,server_ts=COALESCE(server_ts,?4) WHERE account_id=?1 AND client_id=?2 AND state IN ('sending','unknown','acknowledged','accepted') AND (server_id IS NULL OR server_id=?3)
           AND NOT EXISTS(SELECT 1 FROM forward_outbox WHERE account_id=?1 AND thread_id=attachment_outbox.thread_id AND server_id=?3)
-          AND NOT EXISTS(SELECT 1 FROM message_forward WHERE account_id=?1 AND thread_id=attachment_outbox.thread_id AND message_id=?3 AND kind='forwarded')",params![account,client.to_string(),server,timestamp])?==1,"Attachment acknowledgement conflict");
+          AND NOT EXISTS(SELECT 1 FROM message_forward WHERE account_id=?1 AND thread_id=attachment_outbox.thread_id AND message_id=?3 AND kind='forwarded')
+          AND NOT EXISTS(SELECT 1 FROM file_forward_outbox WHERE account_id=?1 AND thread_id=attachment_outbox.thread_id AND server_id=?3)",params![account,client.to_string(),server,timestamp])?==1,"Attachment acknowledgement conflict");
         Ok(())
     }
     pub fn accept_attachment(
@@ -648,6 +673,15 @@ impl MessageStore {
         insert_validated_with_media(&tx, std::iter::once((&message, None, Some(&content))))?;
         super::message_reply::hydrate(&tx, &mut message)?;
         ensure!(tx.execute("UPDATE attachment_outbox SET state='accepted' WHERE account_id=?1 AND client_id=?2 AND state IN ('acknowledged','accepted')",params![account,client.to_string()])?==1,"Attachment acceptance conflict");
+        #[cfg(feature = "messaging")]
+        if accepted_forward_source(&tx, &message, &content)? {
+            super::file_forward::persist_source(
+                &tx,
+                &message,
+                Some(&client.to_string()),
+                Some(true),
+            )?;
+        }
         #[cfg(feature = "messaging")]
         if let Some(change) = super::recall::materialize_pending_media(&tx, &message)? {
             let recalled = change

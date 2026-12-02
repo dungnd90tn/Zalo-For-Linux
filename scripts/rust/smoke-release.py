@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 def require(condition, message):
     if not condition:
@@ -63,6 +63,15 @@ def main():
             originals = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
         require((count, accounts, threads) == (19, 1, 6), "repeated demo startup changed seeded message identity/count")
         require(len(originals) == 3, "legacy demo messages disappeared")
+        with sqlite3.connect(data / "messages.sqlite3") as conn:
+            conn.executescript("DROP TABLE file_forward_outbox; DROP TABLE file_forward_sources; PRAGMA user_version=33;")
+        require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 33 upgrade lost demo history")
+        with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
+            require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 33")
+            for table in ("file_forward_outbox", "file_forward_sources"):
+                require(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, "schema upgrade invented a file-forward intent or source proof")
+            preserved = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
+        require(preserved == originals, "file forwarding upgrade changed existing message contents")
         with sqlite3.connect(data / "messages.sqlite3") as conn:
             conn.executescript("DROP TABLE photo_forward_outbox; DROP TABLE photo_forward_sources; PRAGMA user_version=32;")
             conn.execute("INSERT INTO group_creation_guards VALUES ('11',zeroblob(32),zeroblob(32))")

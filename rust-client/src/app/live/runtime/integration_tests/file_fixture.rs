@@ -112,6 +112,11 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
     {
         return;
     }
+    if file_forward_tests::fixture_mode(mode)
+        && !send(&mut ws, 501, 0, file_forward_tests::source_page(mode))
+    {
+        return;
+    }
     ws.get_mut()
         .sock
         .set_read_timeout(Some(Duration::from_millis(20)))
@@ -121,6 +126,13 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
     while std::time::Instant::now() < deadline {
         if photo_forward_tests::fixture_mode(mode) {
             if let Some(page) = photo_forward_tests::socket_page(&state, mode) {
+                if !send(&mut ws, 501, 0, page) {
+                    break;
+                }
+            }
+        }
+        if file_forward_tests::fixture_mode(mode) {
+            if let Some(page) = file_forward_tests::socket_page(&state, mode) {
                 if !send(&mut ws, 501, 0, page) {
                     break;
                 }
@@ -258,6 +270,11 @@ pub(super) fn socket(mut ws: Socket, state: Arc<State>, mode: u8, photo: bool) {
                         }
                         if let Some(override_page) =
                             photo_forward_tests::eligibility_page(mode, &data["data"])
+                        {
+                            page = override_page;
+                        }
+                        if let Some(override_page) =
+                            file_forward_tests::eligibility_page(mode, &data["data"])
                         {
                             page = override_page;
                         }

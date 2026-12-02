@@ -555,7 +555,7 @@ impl NativeApp {
             state.sticker_send.worker_closed();
             state.reactions.worker_closed();
             state.forwarding.worker_closed();
-            state.uploads.photo_forward_blocked = false;
+            state.uploads.media_forward_blocked = false;
             state.recall.worker_closed();
             state.groups.worker_closed();
             state.group_create.interrupted();

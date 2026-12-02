@@ -27,6 +27,7 @@ enum Reply {
     FileBatch(u8),
     PhotoUpload(u8),
     PhotoForward(u8),
+    FileForward(u8),
     VoiceSend(voice_send_tests::ReplyKind),
     Normal,
     #[cfg(feature = "signal-crypto")]
@@ -86,6 +87,7 @@ struct State {
     file: file_fixture::FileState,
     photo: file_fixture::FileState,
     photo_forward: photo_forward_tests::ForwardState,
+    file_forward: file_forward_tests::ForwardState,
     requests: Mutex<Vec<(String, String)>>,
     sni: Mutex<Vec<String>>,
     closed: AtomicUsize,
@@ -618,9 +620,11 @@ fn serve(
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.trim().to_owned())
     };
-    if matches!(reply, Reply::PhotoForward(_)) && path == "/source.jpg" {
+    if (matches!(reply, Reply::PhotoForward(_)) && path == "/source.jpg")
+        || (matches!(reply, Reply::FileForward(_)) && path == "/source-file.bin")
+    {
         assert_eq!(field("host").as_deref(), Some("synthetic.zdn.vn"));
-        assert!(headers.starts_with("GET /source.jpg "));
+        assert!(headers.starts_with("GET "));
         assert!(field("cookie").is_none());
         assert!(field("authorization").is_none());
         assert!(field("sec-websocket-key").is_none());
@@ -695,7 +699,7 @@ fn serve(
                 ..Default::default()
             }),
         );
-        if let Reply::FileUpload(mode) | Reply::FileBatch(mode) = reply {
+        if let Reply::FileUpload(mode) | Reply::FileBatch(mode) | Reply::FileForward(mode) = reply {
             file_fixture::socket(ws, state, mode, false);
             return;
         }
@@ -1210,6 +1214,14 @@ fn serve(
             return;
         }
     }
+    if let Reply::FileForward(mode) = reply {
+        if file_forward_tests::respond(&mut stream, &state, mode, &path, &headers, &body) {
+            return;
+        }
+        if file_fixture::http(&mut stream, &state, mode, &path, &headers, &body, false) {
+            return;
+        }
+    }
     if let Reply::PhotoForward(mode) = reply {
         if photo_forward_tests::respond(&mut stream, &state, mode, &path, &headers, &body) {
             return;
@@ -1377,6 +1389,7 @@ fn serve(
                             | Reply::FileBatch(_)
                             | Reply::PhotoUpload(_)
                             | Reply::PhotoForward(_)
+                            | Reply::FileForward(_)
                     ) && state.privacy_policy.load(Ordering::SeqCst) != 0)
                 {
                     match state.privacy_policy.load(Ordering::SeqCst) {
@@ -6486,6 +6499,7 @@ mod file_fixture;
 mod file_upload_tests;
 mod forward_batch_tests;
 
+mod file_forward_tests;
 mod group_create_tests;
 mod group_history_tests;
 mod group_pin_tests;

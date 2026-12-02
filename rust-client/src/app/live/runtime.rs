@@ -586,6 +586,7 @@ impl Database {
                             StorageOperation::ReconcileOutgoing,
                             s.reconcile_outgoing(&account),
                         )?;
+                        s.recover_file_forwards(&account)?;
                         s.recover_photo_forwards(&account)?;
                         s.recover_photos(&account)?;
                         s.reconcile_photos(&account)?;
@@ -2315,7 +2316,10 @@ async fn handle_command(
         LiveCommand::Reconnect | LiveCommand::RefreshDirectory { .. } => {
             return Ok(CommandOutcome::Continue)
         }
-        LiveCommand::PhotoForwardTargets { .. }
+        LiveCommand::FileForwardTargets { .. }
+        | LiveCommand::ForwardFile { .. }
+        | LiveCommand::CancelFileForward { .. }
+        | LiveCommand::PhotoForwardTargets { .. }
         | LiveCommand::ForwardPhoto { .. }
         | LiveCommand::CancelPhotoForward { .. }
         | LiveCommand::SendFiles { .. }

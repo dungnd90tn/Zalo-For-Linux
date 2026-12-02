@@ -1,0 +1,238 @@
+{
+  "provenance": "Exact source createContentForward ordinary FILE reupload, getExtension, NFC formatFileNameBeforeSend, single FILE forward and apiForwardMessage/kCOK reader. Invented IDs, HTTPS URLs, bytes, identity AES and receipt. Does not establish production ACK shape or resource lifecycle; no clone or normal asyncfile/msg final dispatch.",
+  "bytesBase64": "U3ludGhldGljIG9yZGluYXJ5IGZpbGUsIGV4YWN0IGJ5dGVzLgpE4buvIGxp4buHdSB0aOG7rS4K",
+  "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+  "cases": [
+    {
+      "name": "native_file",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tài liệu.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": {
+            "fileSize": 57,
+            "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+            "checksumSha": "",
+            "fileExt": "txt",
+            "fdata": "{}",
+            "fType": 1
+          }
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tài liệu.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"checksumSha\":\"\",\"fileExt\":\"txt\",\"fdata\":\"{}\",\"fType\":1}",
+          "fdata": "{}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "checksumSha": "",
+          "fileExt": "txt",
+          "fdata": "{}",
+          "fType": 1
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tài liệu.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"checksumSha\\\":\\\"\\\",\\\"fileExt\\\":\\\"txt\\\",\\\"fdata\\\":\\\"{}\\\",\\\"fType\\\":1}\",\"fdata\":\"{}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tài liệu.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "checksumSha": "",
+          "fileExt": "txt",
+          "fdata": "{}",
+          "fType": 1
+        }
+      }
+    },
+    {
+      "name": "string_size_and_nfc_name",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Tài liệu.TXT",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": "{\"fileSize\":\"57\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileExt\":\"\"}"
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Tài liệu.TXT",
+          "extension": "TXT",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": "57",
+          "fType": 1,
+          "params": "{\"fileSize\":\"57\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"fileExt\":\"\"}"
+        },
+        "params": {
+          "fileSize": "57",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileExt": ""
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tài liệu.TXT\",\"extension\":\"TXT\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":\"57\",\"fType\":1,\"params\":\"{\\\"fileSize\\\":\\\"57\\\",\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileExt\\\":\\\"\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Tài liệu.TXT",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": "57",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "fileExt": ""
+        }
+      }
+    },
+    {
+      "name": "absent_optional_params",
+      "original": {
+        "msgId": "9001",
+        "cliMsgId": "8001",
+        "sendDttm": 1700000000123,
+        "fromUid": "22",
+        "toUid": "22",
+        "msgType": 19,
+        "message": {
+          "title": "Bản ghi.txt",
+          "href": "https://synthetic.zdn.vn/source-file",
+          "description": "",
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\"}"
+        }
+      },
+      "upload": {
+        "urlRes": {
+          "fileAsync": {
+            "fileUrl": "https://synthetic.zdn.vn/reuploaded-file"
+          }
+        },
+        "uploadData": {
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "prepared": {
+        "content": {
+          "url": "https://synthetic.zdn.vn/reuploaded-file",
+          "fileName": "Bản ghi.txt",
+          "extension": "txt",
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
+          "size": 57,
+          "fType": 1,
+          "params": "{\"fileSize\":57,\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\"}"
+        },
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      },
+      "wire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/message/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "toId": "33",
+          "imei": "synthetic-device",
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Bản ghi.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11199,
+        "clientId": "7001"
+      },
+      "canonical": {
+        "title": "Bản ghi.txt",
+        "description": "",
+        "href": "https://synthetic.zdn.vn/reuploaded-file",
+        "params": {
+          "fileSize": 57,
+          "checksum": "97dba18a3f883d241a69fda6fbbfd71f"
+        }
+      }
+    }
+  ],
+  "receipt": {
+    "msgId": "9901",
+    "ts": 1700000001000,
+    "clientId": "7001",
+    "toId": "33"
+  }
+}

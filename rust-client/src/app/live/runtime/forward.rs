@@ -153,7 +153,7 @@ pub(super) async fn verify_target_ttl(
     Ok(fetch_ttl_snapshot(client, session).await?.proof(target)?)
 }
 
-pub(super) async fn verify_photo_forward_ttl(
+pub(super) async fn verify_media_forward_ttl(
     client: &reqwest::Client,
     session: &VerifiedSession,
     source: &Target,

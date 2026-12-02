@@ -497,7 +497,7 @@ impl NativeApp {
                         }
                         forward_selected = button.clicked();
                         button.on_disabled_hover_text(
-                            "Cần kết nối và tin gốc đủ điều kiện. Một ảnh JPEG tĩnh từ chat cá nhân có thể chuyển đến một người bạn hoặc nhóm thường dưới 100 thành viên. Ứng dụng kiểm tra lại quyền trước khi gửi; chưa hỗ trợ nguồn nhóm, album hoặc tệp.",
+                            "Cần kết nối và tin gốc đủ điều kiện. Một ảnh JPEG tĩnh từ chat cá nhân có thể chuyển đến một bạn bè hoặc nhóm thường dưới 100 thành viên. Một tệp thường tối đa 100 MiB từ chat cá nhân có thể chuyển đến một bạn bè khi đã có định danh và bằng chứng phù hợp. Worker kiểm tra lại nguồn và quyền trước khi gửi; chưa chuyển tiếp tệp mã hóa, thư mục hoặc tệp từ nhóm.",
                         );
                     }
                     #[cfg(feature = "messaging")]

@@ -1213,6 +1213,34 @@ fn incoming_with_reason(
                         _ => None,
                     },
                 })
+            } else if message_type == "share.file" {
+                let supported = legacy
+                    && !list_silent
+                    && message.quote.is_none()
+                    && reference.is_none()
+                    && !has_mentions
+                    && v.get("properties").is_none_or(|v| v.is_null())
+                    && v.get("previewThumb").is_none_or(|v| v.is_null())
+                    && media
+                        .as_ref()
+                        .is_some_and(|media| super::file_forward::source(media).is_ok());
+                let eligible = supported
+                    && v.get("ttl")
+                        .is_some_and(|v| message_ttl(Some(v)) == Some(0));
+                let file_client = client_id.clone().filter(|_| eligible);
+                if eligible {
+                    message.source_client_id = file_client.clone();
+                }
+                let forwarded = forward.is_some();
+                Some(super::forward::ForwardMarker::FileSource {
+                    client_id: file_client,
+                    eligible: (v.get("ttl").is_some() || !supported).then_some(eligible),
+                    forwarded,
+                    reference: match forward {
+                        Some(super::forward::ForwardMarker::Parsed(reference)) => Some(reference),
+                        _ => None,
+                    },
+                })
             } else {
                 forward
             };

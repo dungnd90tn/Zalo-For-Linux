@@ -297,8 +297,10 @@ Execution results belong in [VALIDATION.md](VALIDATION.md);
 fixture presence alone does not establish a passing run or production acceptance.
 
 Still pending: group sources, multiple recipients, albums,
-original/animated/sticker photos, JPEG XL and encrypted-media forwarding. Arbitrary
-file forwarding is a separate feature. The original stored-URL renewal path requires
+original/animated/sticker photos, JPEG XL and encrypted-media forwarding. The separate
+[ordinary direct-file forwarding path](PROTOCOL_FILES.md#forwarding-one-stored-ordinary-file)
+supports one checked file to one friend; broader file forwarding remains pending.
+The original stored-URL renewal path requires
 media lifecycle checks (98652 and 99550 onward), while the direct URL branch is
 conditional on `disable_clone` (385310–385355). Those branches do not justify
 unconditionally forwarding any stored URL; broader forwarding remains disabled.

@@ -389,7 +389,7 @@ impl NativeApp {
                 .any(|conversation| conversation.id == thread && conversation.group_left);
         #[cfg(test)]
         let available = available || state.file_batches.fixture;
-        let other_upload = state.uploads.photo_forward_blocked
+        let other_upload = state.uploads.media_forward_blocked
             || state
                 .uploads
                 .transfer

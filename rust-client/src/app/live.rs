@@ -174,6 +174,10 @@ pub enum PhotoForwardOutcome {
     Unavailable,
 }
 
+/// Shared delivery states for bounded ordinary media forwarding.
+pub type FileForwardOutcome = PhotoForwardOutcome;
+pub const MAX_FILE_FORWARD_BYTES: u64 = crate::domain::MAX_DIRECT_FILE_BYTES;
+
 pub const MAX_FORWARD_BATCH: usize = 10;
 pub const MAX_PHOTO_FORWARD_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -430,6 +434,24 @@ pub enum LiveCommand {
         thread: String,
         privacy_revision: u64,
         draft: crate::domain::poll::PollDraft,
+    },
+    FileForwardTargets {
+        generation: u64,
+        source_thread: String,
+        source_message_id: String,
+        query: String,
+    },
+    ForwardFile {
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+    },
+    CancelFileForward {
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
     },
     PhotoForwardTargets {
         generation: u64,
@@ -859,6 +881,33 @@ pub enum LiveEvent {
         message: Option<Message>,
         conversation: Option<Conversation>,
     },
+    FileForwardTargets {
+        account_id: String,
+        generation: u64,
+        source_thread: String,
+        source_message_id: String,
+        query: String,
+        entries: Vec<crate::store::forward::ForwardTarget>,
+        failed: bool,
+    },
+    FileForwardProgress {
+        account_id: String,
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+        phase: FileTransferPhase,
+        uploaded: u64,
+        total: u64,
+    },
+    FileForwardFinished {
+        account_id: String,
+        request_id: u64,
+        source_thread: String,
+        source_message_id: String,
+        target_thread: String,
+        outcome: FileForwardOutcome,
+    },
     PhotoForwardTargets {
         account_id: String,
         generation: u64,
@@ -1200,6 +1249,9 @@ impl LiveEvent {
             | Self::PollCloseFinished { account_id, .. }
             | Self::PollCreated { account_id, .. }
             | Self::Recalled { account_id, .. }
+            | Self::FileForwardTargets { account_id, .. }
+            | Self::FileForwardProgress { account_id, .. }
+            | Self::FileForwardFinished { account_id, .. }
             | Self::PhotoForwardTargets { account_id, .. }
             | Self::PhotoForwardProgress { account_id, .. }
             | Self::PhotoForwardFinished { account_id, .. }
@@ -1603,7 +1655,13 @@ impl LiveWorker {
                     && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
                     && valid_forward_targets(target_threads, &self.account)
             }
-            LiveCommand::PhotoForwardTargets {
+            LiveCommand::FileForwardTargets {
+                generation,
+                source_thread,
+                source_message_id,
+                query,
+            }
+            | LiveCommand::PhotoForwardTargets {
                 generation,
                 source_thread,
                 source_message_id,
@@ -1616,6 +1674,27 @@ impl LiveWorker {
                     && query.chars().count() <= 128
                     && query.len() <= 512
                     && !query.chars().any(char::is_control)
+            }
+            LiveCommand::ForwardFile {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            }
+            | LiveCommand::CancelFileForward {
+                request_id,
+                source_thread,
+                source_message_id,
+                target_thread,
+            } => {
+                *request_id > 0
+                    && Target::from_thread(source_thread).is_ok_and(|target| {
+                        target.kind == ThreadKind::Direct && target.remote_id != self.account
+                    })
+                    && Target::from_thread(target_thread).is_ok_and(|target| {
+                        target.kind == ThreadKind::Direct && target.remote_id != self.account
+                    })
+                    && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
             }
             LiveCommand::ForwardPhoto {
                 request_id,
@@ -2812,7 +2891,10 @@ impl super::Model {
                 true
             }
             // Batch progress belongs to FileBatches; canonical history arrives as FileAccepted.
-            LiveEvent::PhotoForwardTargets { .. }
+            LiveEvent::FileForwardTargets { .. }
+            | LiveEvent::FileForwardProgress { .. }
+            | LiveEvent::FileForwardFinished { .. }
+            | LiveEvent::PhotoForwardTargets { .. }
             | LiveEvent::PhotoForwardProgress { .. }
             | LiveEvent::PhotoForwardFinished { .. }
             | LiveEvent::FilesTransfer { .. }
@@ -3016,6 +3098,80 @@ mod tests {
             commands.try_recv().unwrap(),
             LiveCommand::ResolveAvatars { generation: 5, .. }
         ));
+    }
+
+    #[test]
+    fn file_forward_submit_enqueues_only_scoped_direct_routes_and_cancel() {
+        let command = |cancel, source: &str, target: &str, request_id| {
+            if cancel {
+                LiveCommand::CancelFileForward {
+                    request_id,
+                    source_thread: source.into(),
+                    source_message_id: "901".into(),
+                    target_thread: target.into(),
+                }
+            } else {
+                LiveCommand::ForwardFile {
+                    request_id,
+                    source_thread: source.into(),
+                    source_message_id: "901".into(),
+                    target_thread: target.into(),
+                }
+            }
+        };
+        let (worker, mut incoming, _events) = LiveWorker::presentation_fixture("11");
+        let request = (1u64 << 61) | 7;
+        for cancel in [false, true] {
+            for (source, target, id) in [
+                ("g:22", "d:33", request),
+                ("d:11", "d:33", request),
+                ("d:22", "d:11", request),
+                ("d:22", "g:33", request),
+                ("d:22", "33", request),
+                ("d:0", "d:33", request),
+                ("d:22", "d:33", 0),
+            ] {
+                assert_eq!(
+                    worker.submit(command(cancel, source, target, id)),
+                    Err(SubmitError::Invalid)
+                );
+                assert!(incoming.try_recv().is_err());
+            }
+            worker
+                .submit(command(cancel, "d:22", "d:33", request))
+                .unwrap();
+            match incoming.try_recv().unwrap() {
+                LiveCommand::ForwardFile {
+                    request_id,
+                    source_thread,
+                    source_message_id,
+                    target_thread,
+                } if !cancel => assert_eq!(
+                    (
+                        request_id,
+                        source_thread.as_str(),
+                        source_message_id.as_str(),
+                        target_thread.as_str()
+                    ),
+                    (request, "d:22", "901", "d:33")
+                ),
+                LiveCommand::CancelFileForward {
+                    request_id,
+                    source_thread,
+                    source_message_id,
+                    target_thread,
+                } if cancel => assert_eq!(
+                    (
+                        request_id,
+                        source_thread.as_str(),
+                        source_message_id.as_str(),
+                        target_thread.as_str()
+                    ),
+                    (request, "d:22", "901", "d:33")
+                ),
+                other => panic!("Wrong file-forward route: {other:?}"),
+            }
+        }
     }
 
     #[test]
