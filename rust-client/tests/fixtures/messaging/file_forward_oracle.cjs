@@ -131,20 +131,47 @@ async function main() {
         // The native canonical media mirrors updateMessageObjectContent: fresh
         // href, source title normalized for send, and the updated original params.
         const canonical = {title: title.normalize(), description: '', href: prepared.content.url, params: prepared.params};
-        cases.push({name, original, upload, prepared, wire, canonical});
+        const groupWire = Api.forwardMessage(groupPrefix + '44', wireConstants.MSGTYPE_FORWARD_FILE,
+            prepared.content, '7001', null, null, additional);
+        assert.equal(groupWire.endpoint.path, '/api/group/forward');
+        assert.equal(groupWire.endpoint.domainType, 'file');
+        assert.equal(groupWire.metric, 11818);
+        assert.equal(groupWire.payload.grid, '44');
+        assert.equal(groupWire.payload.visibility, 0);
+        assert.equal(groupWire.payload.toId, undefined);
+        assert.equal(groupWire.payload.imei, undefined);
+        assert.equal(groupWire.payload.msgType, 1);
+        assert.equal(groupWire.payload.clientId, '7001');
+        assert.equal(groupWire.payload.ttl, 0);
+        assert.equal(groupWire.payload.msgInfo, wire.payload.msgInfo);
+        assert.equal(groupWire.payload.decorLog, wire.payload.decorLog);
+        cases.push({name, original, upload, prepared, wire, groupWire, canonical});
     }
     const receipt = {msgId: '9901', ts: 1700000001000, clientId: '7001', toId: '33'};
     Controller.response = {status: 200, data: {error_code: 0, data: JSON.stringify({error_code: 0, data: receipt})}};
     const decoded = await new Controller().apiForwardMessage('33', wireConstants.MSGTYPE_FORWARD_FILE,
         cases[0].prepared.content, '7001', null, null, null);
     assert.deepEqual(JSON.parse(JSON.stringify(decoded)), receipt);
+    const ordinaryResponses = [];
+    for (const [name, data] of [
+        ['ordinary_group_msg_id', {msgId: '9901', ts: 1700000001000, clientId: '7001', grid: '44'}],
+        ['ordinary_group_no_recipient_echo', {msgId: '9901', ts: 1700000001000}],
+        ['e2ee_id_not_normalized_by_ordinary_reader', {minGlobalMsgId: '9901', ts: 1700000001000}],
+    ]) {
+        Controller.response = {status: 200, data: {error_code: 0,
+            data: JSON.stringify({error_code: 0, data})}};
+        const groupDecoded = await new Controller().apiForwardMessage(groupPrefix + '44',
+            wireConstants.MSGTYPE_FORWARD_FILE, cases[0].prepared.content, '7001', null, null, null);
+        assert.deepEqual(JSON.parse(JSON.stringify(groupDecoded)), data);
+        ordinaryResponses.push({name, data: groupDecoded});
+    }
     const output = JSON.stringify({
-        provenance: 'Exact source createContentForward ordinary FILE reupload, getExtension, NFC formatFileNameBeforeSend, single FILE forward and apiForwardMessage/kCOK reader. Invented IDs, HTTPS URLs, bytes, identity AES and receipt. Does not establish production ACK shape or resource lifecycle; no clone or normal asyncfile/msg final dispatch.',
-        bytesBase64: bytes.toString('base64'), checksum, cases, receipt: decoded,
+        provenance: 'Exact source createContentForward ordinary FILE reupload, getExtension, NFC formatFileNameBeforeSend, direct/group single FILE forward and apiForwardMessage/kCOK reader. Invented IDs, HTTPS URLs, bytes, identity AES and receipt. Does not establish production ACK shape or resource lifecycle; no clone or normal asyncfile/msg final dispatch.',
+        bytesBase64: bytes.toString('base64'), checksum, cases, receipt: decoded, ordinaryResponses,
     }, null, 2) + '\n';
     const destination = path.join(__dirname, 'file_forward.json');
     if (process.argv.includes('--write')) fs.writeFileSync(destination, output);
     else assert.equal(fs.readFileSync(destination, 'utf8'), output);
-    console.log('Original ordinary FILE reupload forward oracle: ' + cases.length + ' direct cases + ordinary receipt reader');
+    console.log('Original ordinary FILE reupload forward oracle: ' + cases.length + ' direct + group cases, 3 group response-reader cases');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

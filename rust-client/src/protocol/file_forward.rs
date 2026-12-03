@@ -11,6 +11,7 @@ use url::Url;
 
 const MAX_CLIENT_ID: u64 = 9_007_199_254_740_991;
 pub(crate) const PATH: &str = "/api/message/forward";
+pub(crate) const GROUP_PATH: &str = "/api/group/forward";
 
 /// A checked projection of immutable stored source metadata. The source proof
 /// separately binds the complete raw content, account and authenticated IDs.
@@ -152,13 +153,16 @@ pub(crate) fn source(raw: &MediaMessageContent) -> Result<FileSource, WireError>
     FileSource::from_media(raw)
 }
 
-pub(crate) fn endpoint(root: &str, client: ClientType) -> Result<Url, WireError> {
+pub(crate) fn endpoint(root: &str, client: ClientType, kind: ThreadKind) -> Result<Url, WireError> {
     let mut url = Url::parse(root).map_err(|_| WireError::Invalid)?;
     messaging::validate_origin(&url, "https")?;
     if !client.supports_native_session() {
         return Err(WireError::Unsupported);
     }
-    url.set_path(PATH);
+    url.set_path(match kind {
+        ThreadKind::Direct => PATH,
+        ThreadKind::Group => GROUP_PATH,
+    });
     url.query_pairs_mut()
         .append_pair("zpw_ver", messaging::API_VERSION)
         .append_pair("zpw_type", client.api_type());
@@ -172,12 +176,20 @@ pub(crate) fn parameters(
     source: &FileSource,
     fresh_url: &str,
     reference: &ForwardReference,
+    visibility: Option<u64>,
 ) -> Result<Value, WireError> {
-    if target.kind != ThreadKind::Direct {
+    // Group callers must supply freshly verified ordinary visibility.
+    if !matches!(
+        (target.kind, visibility),
+        (ThreadKind::Direct, None) | (ThreadKind::Group, Some(0))
+    ) {
         return Err(WireError::Unsupported);
     }
     numeric_id(&target.remote_id)?;
-    if !(1..=MAX_CLIENT_ID).contains(&client_id) || imei.is_empty() || imei.len() > 256 {
+    if !(1..=MAX_CLIENT_ID).contains(&client_id)
+        || (target.kind == ThreadKind::Direct && imei.is_empty())
+        || imei.len() > 256
+    {
         return Err(WireError::Invalid);
     }
     content(source, fresh_url)?;
@@ -199,11 +211,19 @@ pub(crate) fn parameters(
     if let Some(fdata) = source.params.get("fdata") {
         info["fdata"] = fdata.clone();
     }
-    Ok(
-        json!({"toId":target.remote_id,"imei":imei,"ttl":0,"msgType":1,
+    let mut params = match target.kind {
+        ThreadKind::Direct => json!({"toId":target.remote_id,"imei":imei}),
+        ThreadKind::Group => json!({"grid":target.remote_id,"visibility":visibility}),
+    };
+    params.as_object_mut().ok_or(WireError::Invalid)?.extend(
+        json!({"ttl":0,"msgType":1,
         "clientId":client_id.to_string(),"msgInfo":info.to_string(),
-        "decorLog":json!({"fw":{"pmsg":log,"rmsg":log,"fwLvl":1}}).to_string()}),
-    )
+        "decorLog":json!({"fw":{"pmsg":log,"rmsg":log,"fwLvl":1}}).to_string()})
+        .as_object()
+        .ok_or(WireError::Invalid)?
+        .clone(),
+    );
+    Ok(params)
 }
 
 pub(crate) fn content(
@@ -234,11 +254,35 @@ pub(crate) fn validate_stored(
     media: &MediaMessageContent,
 ) -> Result<(), WireError> {
     let source = self::source(media)?;
-    let imei = stored
-        .get("imei")
-        .and_then(Value::as_str)
-        .ok_or(WireError::Invalid)?;
-    if *stored != parameters(target, client_id, imei, &source, &source.url, reference)?
+    let (imei, visibility) = match target.kind {
+        ThreadKind::Direct => (
+            stored
+                .get("imei")
+                .and_then(Value::as_str)
+                .ok_or(WireError::Invalid)?,
+            None,
+        ),
+        ThreadKind::Group => (
+            "",
+            Some(
+                stored
+                    .get("visibility")
+                    .and_then(Value::as_u64)
+                    .filter(|value| *value == 0)
+                    .ok_or(WireError::Unsupported)?,
+            ),
+        ),
+    };
+    if *stored
+        != parameters(
+            target,
+            client_id,
+            imei,
+            &source,
+            &source.url,
+            reference,
+            visibility,
+        )?
         || media.as_json() != content(&source, &source.url)?.as_json()
     {
         return Err(WireError::Invalid);
@@ -247,9 +291,6 @@ pub(crate) fn validate_stored(
 }
 
 pub(crate) fn ack(payload: &Value, target: &Target, client_id: u64) -> Result<SendAck, WireError> {
-    if target.kind != ThreadKind::Direct {
-        return Err(WireError::Unsupported);
-    }
     super::forward::single_media_ack(payload, target, client_id)
 }
 
@@ -332,6 +373,7 @@ mod tests {
                 &source,
                 fresh,
                 &reference,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -367,10 +409,94 @@ mod tests {
             assert!(ForwardReference::from_photo_source(&message).is_err());
         }
         assert_eq!(
-            endpoint("https://wpa.zaloapp.com", ClientType::PcLinux24)
-                .unwrap()
-                .as_str(),
+            endpoint(
+                "https://wpa.zaloapp.com",
+                ClientType::PcLinux24,
+                ThreadKind::Direct
+            )
+            .unwrap()
+            .as_str(),
             "https://wpa.zaloapp.com/api/message/forward?zpw_ver=681&zpw_type=24"
+        );
+    }
+
+    #[test]
+    fn group_file_builder_matches_source_and_requires_explicit_ordinary_visibility() {
+        let target = Target::new(ThreadKind::Group, "44").unwrap();
+        for case in fixture()["cases"].as_array().unwrap() {
+            let source = source(&raw(case)).unwrap();
+            let reference = ForwardReference::from_file_source(&original(case)).unwrap();
+            let fresh = case["upload"]["urlRes"]["fileAsync"]["fileUrl"]
+                .as_str()
+                .unwrap();
+            let build =
+                |visibility| parameters(&target, 7001, "", &source, fresh, &reference, visibility);
+            let params = build(Some(0)).unwrap();
+            assert_eq!(
+                expand(params.clone()),
+                expand(case["groupWire"]["payload"].clone()),
+                "{}",
+                case["name"]
+            );
+            assert_eq!(case["groupWire"]["endpoint"]["path"], GROUP_PATH);
+            assert_eq!(case["groupWire"]["endpoint"]["domainType"], "file");
+            assert!(params.get("imei").is_none());
+            assert!(params.get("toId").is_none());
+            let media = content(&source, fresh).unwrap();
+            validate_stored(&params, &target, 7001, &reference, &media).unwrap();
+            for visibility in [None, Some(1), Some(2), Some(u64::MAX)] {
+                assert!(build(visibility).is_err());
+            }
+            for (key, value) in [
+                ("grid", json!("55")),
+                ("grid", json!(44)),
+                ("visibility", Value::Null),
+                ("visibility", json!(1)),
+                ("visibility", json!("0")),
+                ("imei", json!("device")),
+                ("toId", json!("44")),
+                ("clientId", json!("7002")),
+                ("msgType", json!(2)),
+                ("ttl", json!(1)),
+            ] {
+                let mut bad = params.clone();
+                bad[key] = value;
+                assert!(
+                    validate_stored(&bad, &target, 7001, &reference, &media).is_err(),
+                    "{key}"
+                );
+            }
+            let mut bad = params.clone();
+            bad.as_object_mut().unwrap().remove("visibility");
+            assert!(validate_stored(&bad, &target, 7001, &reference, &media).is_err());
+            assert!(validate_stored(
+                &params,
+                &Target::new(ThreadKind::Direct, "44").unwrap(),
+                7001,
+                &reference,
+                &media
+            )
+            .is_err());
+            assert!(parameters(
+                &Target::new(ThreadKind::Direct, "33").unwrap(),
+                7001,
+                "device",
+                &source,
+                fresh,
+                &reference,
+                Some(0)
+            )
+            .is_err());
+        }
+        assert_eq!(
+            endpoint(
+                "https://wpa.zaloapp.com",
+                ClientType::PcLinux24,
+                ThreadKind::Group
+            )
+            .unwrap()
+            .as_str(),
+            "https://wpa.zaloapp.com/api/group/forward?zpw_ver=681&zpw_type=24"
         );
     }
 
@@ -486,7 +612,7 @@ mod tests {
         let reference = ForwardReference::from_file_source(&original(&case)).unwrap();
         let target = Target::new(ThreadKind::Direct, "33").unwrap();
         let fresh = "https://synthetic.zdn.vn/fresh-file";
-        let params = parameters(&target, 7001, "device", &source, fresh, &reference).unwrap();
+        let params = parameters(&target, 7001, "device", &source, fresh, &reference, None).unwrap();
         let media = content(&source, fresh).unwrap();
         for key in [
             "url",
@@ -529,7 +655,8 @@ mod tests {
             "device",
             &source,
             fresh,
-            &reference
+            &reference,
+            None,
         )
         .is_err());
         let mut changed_source = source.clone();
@@ -580,6 +707,44 @@ mod tests {
         assert!(ack(
             &fixture["receipt"],
             &Target::new(ThreadKind::Group, "33").unwrap(),
+            7001
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn group_file_receipts_bind_ordinary_ids_and_reject_wrong_kind_or_ambiguous_aliases() {
+        let target = Target::new(ThreadKind::Group, "44").unwrap();
+        let fixture = fixture();
+        for case in fixture["ordinaryResponses"].as_array().unwrap() {
+            let payload = json!({"error_code":0,"data":case["data"]});
+            let result = ack(&payload, &target, 7001);
+            if case["name"] == "e2ee_id_not_normalized_by_ordinary_reader" {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().server_id, "9901");
+            }
+        }
+        let receipt = json!({"error_code":0,"data":fixture["ordinaryResponses"][0]["data"]});
+        for (key, value) in [
+            ("grid", json!("55")),
+            ("toId", json!("44")),
+            ("toid", json!("44")),
+            ("toUid", json!("44")),
+            ("idTo", json!("44")),
+            ("clientId", json!("7002")),
+            ("cliMsgId", json!("7002")),
+            ("minGlobalMsgId", json!("9901")),
+            ("success", json!([])),
+            ("ts", json!(0)),
+        ] {
+            let mut changed = receipt.clone();
+            changed["data"][key] = value;
+            assert!(ack(&changed, &target, 7001).is_err(), "{key}");
+        }
+        assert!(ack(
+            &receipt,
+            &Target::new(ThreadKind::Direct, "44").unwrap(),
             7001
         )
         .is_err());

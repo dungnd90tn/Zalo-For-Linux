@@ -383,7 +383,7 @@ impl Uploads {
                 Ok((true, _)) => {}
                 _ => {
                     pending.result = Some(Err(anyhow::anyhow!(
-                        "Photo source encryption state is unavailable"
+                        "Media source encryption state is unavailable"
                     )));
                     return Ok(());
                 }
@@ -486,9 +486,7 @@ impl Uploads {
                 };
                 if !request
                     .targets(&events.account)
-                    .is_ok_and(|(source, target)| {
-                        source.kind == ThreadKind::Direct && target.kind == ThreadKind::Direct
-                    })
+                    .is_ok_and(|(source, _)| source.kind == ThreadKind::Direct)
                     || super::forward::normal_scope_revision(&events.privacy, &request).is_none()
                 {
                     file_forward::finished(events, &request, PhotoForwardOutcome::Unavailable)
@@ -1311,6 +1309,32 @@ async fn authorize(
     }
     tokio::select! {biased;result=result=>result.map_err(|_|anyhow::anyhow!("Upload actor stopped"))?,_=cancelled(cancel)=>anyhow::bail!("Upload cancelled")}
 }
+
+#[allow(clippy::too_many_arguments)]
+async fn authorize_forward_destination(
+    client: &reqwest::Client,
+    session: &VerifiedSession,
+    policy: &std::sync::RwLock<privacy::Projection>,
+    request: &super::forward::ForwardRequest,
+    requests: &mpsc::Sender<Authorization>,
+    cancel: &AtomicBool,
+    id: u64,
+    final_dispatch: bool,
+) -> Result<(Option<Vec<u8>>, Option<u64>)> {
+    let proof = tokio::select! { biased;
+        _=cancelled(cancel)=>anyhow::bail!("Media forward cancelled"),
+        result=super::forward::verify_media_forward_group(client,session,policy,request)=>result?,
+    };
+    // The actor checks the complete direct-source encryption snapshot and
+    // durable intent while continuing to service incoming pushes. Group
+    // permission is separately verified here at each media side-effect boundary.
+    let canonical = authorize(requests, cancel, id, final_dispatch).await?;
+    let visibility = proof
+        .as_ref()
+        .map(|proof| proof.media_visibility(session.account_id(), request, policy))
+        .transpose()?;
+    Ok((canonical, visibility))
+}
 pub(super) struct Snapshot {
     pub file: File,
     pub checksum: String,
@@ -1416,7 +1440,7 @@ async fn run(
     let photos = match input {
         UploadJob::FileForward(request) => {
             return file_forward::run(
-                profile, session, db, client, request, cancel, progress, requests, cache,
+                profile, session, db, client, request, cancel, progress, requests, cache, privacy,
             )
             .await;
         }

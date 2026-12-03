@@ -270,7 +270,7 @@ impl GroupProof {
             && self.roster.allows_forward_source(&self.request, account)
     }
 
-    pub(super) fn photo_visibility(
+    pub(super) fn media_visibility(
         &self,
         account: &str,
         request: &ForwardRequest,
@@ -280,13 +280,13 @@ impl GroupProof {
         anyhow::ensure!(
             normal_scope_revision(policy, request) == Some(self.request.privacy_revision)
                 && self.applies_destination(account, &target),
-            "Photo forwarding group proof expired"
+            "Media forwarding group proof expired"
         );
         Ok(self.visibility)
     }
 }
 
-pub(super) async fn verify_photo_forward_group(
+pub(super) async fn verify_media_forward_group(
     client: &reqwest::Client,
     session: &VerifiedSession,
     policy: &std::sync::RwLock<privacy::Projection>,
@@ -309,7 +309,7 @@ pub(super) async fn verify_photo_forward_group(
         },
     )
     .await?;
-    proof.photo_visibility(session.account_id(), request, policy)?;
+    proof.media_visibility(session.account_id(), request, policy)?;
     Ok(Some(proof))
 }
 

@@ -154,7 +154,6 @@ mod live {
     }
 
     fn destination(store: &MessageStore, account: &str, thread: &str) -> Result<()> {
-        ordinary(&store.conn, account, thread)?;
         store.forward_destination_valid(account, thread)
     }
 
@@ -386,7 +385,7 @@ mod live {
             query: &str,
         ) -> Result<Vec<crate::store::forward::ForwardTarget>> {
             source(&self.conn, account, thread, id)?;
-            self.cached_forward_friends(account, query)
+            self.cached_forward_targets(account, query)
         }
 
         pub(crate) fn reserve_file_forward(
@@ -649,6 +648,9 @@ mod tests {
     fn friend(store: &mut MessageStore, id: &str) {
         store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,is_friend,is_blocked,observed_at_ms) VALUES('11',?1,?2,0,'Synthetic friend','synthetic friend',1,0,1)",params![format!("d:{id}"),id]).unwrap();
     }
+    fn group(store: &mut MessageStore, id: &str) {
+        store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,member_count,observed_at_ms) VALUES('11',?1,?2,1,'Synthetic group','synthetic group',3,1)",params![format!("g:{id}"),id]).unwrap();
+    }
     fn seeded() -> MessageStore {
         let mut store = MessageStore::in_memory().unwrap();
         store.replace_live_privacy("11", &[], None).unwrap();
@@ -657,17 +659,24 @@ mod tests {
         store
     }
     fn dispatch(store: &mut MessageStore) -> (u64, ForwardReference, MediaMessageContent) {
+        dispatch_to(store, "d:33")
+    }
+    fn dispatch_to(
+        store: &mut MessageStore,
+        thread: &str,
+    ) -> (u64, ForwardReference, MediaMessageContent) {
         let (id, source) = store
-            .reserve_file_forward("11", "d:22", "900", "d:33", TIME + 100)
+            .reserve_file_forward("11", "d:22", "900", thread, TIME + 100)
             .unwrap();
         let raw = wire::content(&source.wire, "https://files.zdn.vn/renewed.txt").unwrap();
         let params = wire::parameters(
-            &Target::from_thread("d:33").unwrap(),
+            &Target::from_thread(thread).unwrap(),
             id,
             "synthetic-device",
             &source.wire,
             "https://files.zdn.vn/renewed.txt",
             &source.reference,
+            thread.starts_with("g:").then_some(0),
         )
         .unwrap();
         store
@@ -859,7 +868,7 @@ mod tests {
     fn friend_filter_precedes_limit_and_rechecks_source_target_privacy() {
         let mut store = seeded();
         for n in 100..130 {
-            store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,member_count,observed_at_ms) VALUES('11',?1,?2,1,'A group','a group',2,1)",params![format!("g:{n}"),n.to_string()]).unwrap();
+            store.conn.execute("INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,member_count,observed_at_ms) VALUES('11',?1,?2,1,'A group','a group',100,1)",params![format!("g:{n}"),n.to_string()]).unwrap();
         }
         assert_eq!(
             store.file_forward_targets("11", "d:22", "900", "").unwrap()[0].thread_id,
@@ -897,6 +906,243 @@ mod tests {
             .execute("INSERT INTO e2ee_threads VALUES('11','d:33')", [])
             .unwrap();
         assert!(store.file_forward_valid("11", id).is_err());
+    }
+
+    #[test]
+    fn group_file_candidates_are_scoped_and_recheck_cached_destination_guards() {
+        let mut store = seeded();
+        store.conn.execute_batch(
+            "INSERT INTO directory_entries(account_id,thread_id,remote_id,is_group,display_name,search_name,member_count,observed_at_ms)
+             VALUES('11','g:33','33',1,'Synthetic eligible','synthetic eligible',99,1),
+                   ('11','g:44','44',1,'Synthetic hidden','synthetic hidden',3,1),
+                   ('11','g:45','45',1,'Synthetic encrypted','synthetic encrypted',3,1),
+                   ('11','g:46','46',1,'Synthetic left','synthetic left',3,1),
+                   ('11','g:47','47',1,'Synthetic leaving','synthetic leaving',3,1),
+                   ('11','g:48','48',1,'Synthetic large','synthetic large',100,1),
+                   ('11','g:50','50',1,'Synthetic empty','synthetic empty',0,1),
+                   ('77','g:49','49',1,'Synthetic other account','synthetic other account',3,1);
+             INSERT INTO e2ee_threads VALUES('11','g:45');
+             INSERT INTO group_left VALUES('11','g:46',1);
+             INSERT INTO group_left VALUES('77','g:33',1);",
+        ).unwrap();
+        store
+            .replace_live_privacy("11", &["g:44".into()], Some("g:44"))
+            .unwrap();
+        store.prepare_group_leave("11", "g:47", TIME).unwrap();
+        let targets = store
+            .file_forward_targets("11", "d:22", "900", "synthetic")
+            .unwrap();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.thread_id.as_str())
+                .collect::<Vec<_>>(),
+            ["g:33", "d:33"]
+        );
+        for thread in [
+            "g:44", "g:45", "g:46", "g:47", "g:48", "g:49", "g:50", "g:51", "d:11",
+        ] {
+            assert!(
+                store
+                    .reserve_file_forward("11", "d:22", "900", thread, TIME + 1)
+                    .is_err(),
+                "{thread}"
+            );
+        }
+        for (account, source, query) in
+            [("77", "d:22", ""), ("11", "g:22", ""), ("11", "d:22", "\n")]
+        {
+            assert!(store
+                .file_forward_targets(account, source, "900", query)
+                .is_err());
+        }
+        let (client, _) = store
+            .reserve_file_forward("11", "d:22", "900", "g:33", TIME + 1)
+            .unwrap();
+        store.file_forward_valid("11", client).unwrap();
+        assert!(store.file_forward_valid("77", client).is_err());
+        store.prepare_group_leave("11", "g:33", TIME + 2).unwrap();
+        assert!(store.file_forward_valid("11", client).is_err());
+        store.fail_file_forward("11", client, false).unwrap();
+        // Leaving a group does not forbid the friend with the same remote ID.
+        store
+            .reserve_file_forward("11", "d:22", "900", "d:33", TIME + 3)
+            .unwrap();
+    }
+
+    #[test]
+    fn prepared_group_file_rechecks_hidden_encryption_size_and_privacy() {
+        for invalidate in [
+            "INSERT INTO temp.live_hidden(account_id,thread_id) VALUES('11','g:33')",
+            "INSERT INTO e2ee_threads VALUES('11','g:33')",
+            "UPDATE directory_entries SET member_count=100 WHERE account_id='11' AND thread_id='g:33'",
+            "UPDATE directory_entries SET member_count=0 WHERE account_id='11' AND thread_id='g:33'",
+            "UPDATE temp.live_privacy SET ready=0 WHERE account_id='11'",
+        ] {
+            let mut store = seeded();
+            group(&mut store, "33");
+            let (client, _) = store.reserve_file_forward("11", "d:22", "900", "g:33", TIME + 1).unwrap();
+            store.file_forward_valid("11", client).unwrap();
+            store.conn.execute(invalidate, []).unwrap();
+            assert!(store.file_forward_valid("11", client).is_err(), "{invalidate}");
+        }
+    }
+
+    #[test]
+    fn unknown_group_file_restart_keeps_namespace_and_allows_known_receipt_repair() {
+        let path = std::env::temp_dir().join(format!(
+            "zalo-file-forward-group-{}.sqlite",
+            crate::domain::local_message_id().unwrap()
+        ));
+        let mut store = MessageStore::open(&path).unwrap();
+        store.replace_live_privacy("11", &[], None).unwrap();
+        receive(&mut store, &packet());
+        friend(&mut store, "33");
+        group(&mut store, "33");
+        group(&mut store, "34");
+        let (client, reference, raw) = dispatch_to(&mut store, "g:33");
+        assert!(echo(&mut store, client, &reference, raw.clone(), "d:33").is_err());
+        assert!(echo(&mut store, client, &reference, raw, "g:34").is_err());
+        drop(store);
+        let mut store = MessageStore::open(&path).unwrap();
+        store.replace_live_privacy("11", &[], None).unwrap();
+        store.recover_file_forwards("11").unwrap();
+        let state: String = store
+            .conn
+            .query_row(
+                "SELECT state FROM file_forward_outbox WHERE account_id='11' AND client_id=?1",
+                [client.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "unknown");
+        assert!(store
+            .reserve_file_forward("11", "d:22", "900", "g:33", TIME + 300)
+            .is_err());
+        for thread in ["d:33", "g:34"] {
+            let (other, _) = store
+                .reserve_file_forward("11", "d:22", "900", thread, TIME + 300)
+                .unwrap();
+            assert_ne!(other, client);
+            store.fail_file_forward("11", other, false).unwrap();
+        }
+        // Uncertain transport is not a reason to resend; a later exact receipt
+        // can repair history after source recall or destination access changes.
+        let notice = RecallNotice {
+            thread_id: "d:22".into(),
+            message_id: "900".into(),
+            actor_id: "22".into(),
+            client_id: Some("800".into()),
+            event_id: "990".into(),
+            occurred_at_ms: TIME + 300,
+        };
+        store
+            .receive_batch_with_recalls(
+                "11",
+                &[],
+                None,
+                &[],
+                ReceiveContext::OfflineSync,
+                &[notice],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO group_left VALUES('11','g:33',1)", [])
+            .unwrap();
+        store
+            .replace_live_privacy("11", &["g:33".into()], None)
+            .unwrap();
+        assert!(store.file_forward_valid("11", client).is_err());
+        assert!(store.record_file_forward_ack("77", client, &ack()).is_err());
+        store.record_file_forward_ack("11", client, &ack()).unwrap();
+        let (message, _) = store.accept_file_forward("11", client).unwrap();
+        assert_eq!(message.thread_id, "g:33");
+        store.replace_live_privacy("11", &[], None).unwrap();
+        assert!(store.message_media("11", "g:33", "901").unwrap().is_some());
+        assert!(store.message_media("11", "d:33", "901").unwrap().is_none());
+        assert!(store.message_media("11", "g:34", "901").unwrap().is_none());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn group_file_ack_orders_keep_source_ids_immutable_and_first_full_server_media() {
+        for http_first in [false, true] {
+            let path = std::env::temp_dir().join(format!(
+                "zalo-file-forward-group-echo-{}.sqlite",
+                crate::domain::local_message_id().unwrap()
+            ));
+            let mut store = MessageStore::open(&path).unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            receive(&mut store, &packet_with_file_ids(json!("456")));
+            group(&mut store, "33");
+            let (client, reference, canonical) = dispatch_to(&mut store, "g:33");
+            let intent: Vec<u8> = store
+                .conn
+                .query_row(
+                    "SELECT parameters FROM file_forward_outbox WHERE client_id=?1",
+                    [client.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let request: Value = serde_json::from_slice(&intent).unwrap();
+            assert_eq!(request["grid"], "33");
+            assert_eq!(request["visibility"], 0);
+            assert!(request.get("toId").is_none());
+            assert!(request.get("imei").is_none());
+            let mut value: Value = serde_json::from_str(canonical.as_json()).unwrap();
+            value["fileId"] = json!(987);
+            value["params"]["fileId"] = json!(if http_first { "456" } else { "987" });
+            value["params"] = json!(value["params"].to_string());
+            let raw = MediaMessageContent::new(MediaKind::File, &value).unwrap();
+            if http_first {
+                store.record_file_forward_ack("11", client, &ack()).unwrap();
+                store.accept_file_forward("11", client).unwrap();
+            }
+            echo(&mut store, client, &reference, raw.clone(), "g:33").unwrap();
+            store.record_file_forward_ack("11", client, &ack()).unwrap();
+            store.accept_file_forward("11", client).unwrap();
+            drop(store);
+            let mut store = MessageStore::open(&path).unwrap();
+            store.replace_live_privacy("11", &[], None).unwrap();
+            store.recover_file_forwards("11").unwrap();
+            echo(&mut store, client, &reference, raw.clone(), "g:33").unwrap();
+            assert_eq!(
+                store
+                    .message_media("11", "g:33", "901")
+                    .unwrap()
+                    .unwrap()
+                    .as_json(),
+                raw.as_json()
+            );
+            let unchanged: Vec<u8> = store
+                .conn
+                .query_row(
+                    "SELECT parameters FROM file_forward_outbox WHERE client_id=?1",
+                    [client.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(unchanged, intent);
+            assert_eq!(
+                serde_json::from_str::<Value>(canonical.as_json()).unwrap()["params"]["fileId"],
+                "456"
+            );
+            // A later alternate representation cannot replace the first push.
+            let mut changed = value;
+            changed["params"] = serde_json::from_str(changed["params"].as_str().unwrap()).unwrap();
+            assert!(echo(
+                &mut store,
+                client,
+                &reference,
+                MediaMessageContent::new(MediaKind::File, &changed).unwrap(),
+                "g:33"
+            )
+            .is_err());
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

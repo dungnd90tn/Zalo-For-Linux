@@ -1,5 +1,5 @@
 {
-  "provenance": "Exact source createContentForward ordinary FILE reupload, getExtension, NFC formatFileNameBeforeSend, single FILE forward and apiForwardMessage/kCOK reader. Invented IDs, HTTPS URLs, bytes, identity AES and receipt. Does not establish production ACK shape or resource lifecycle; no clone or normal asyncfile/msg final dispatch.",
+  "provenance": "Exact source createContentForward ordinary FILE reupload, getExtension, NFC formatFileNameBeforeSend, direct/group single FILE forward and apiForwardMessage/kCOK reader. Invented IDs, HTTPS URLs, bytes, identity AES and receipt. Does not establish production ACK shape or resource lifecycle; no clone or normal asyncfile/msg final dispatch.",
   "bytesBase64": "U3ludGhldGljIG9yZGluYXJ5IGZpbGUsIGV4YWN0IGJ5dGVzLgpE4buvIGxp4buHdSB0aOG7rS4K",
   "checksum": "97dba18a3f883d241a69fda6fbbfd71f",
   "cases": [
@@ -73,6 +73,24 @@
           "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
         },
         "metric": 11199,
+        "clientId": "7001"
+      },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tài liệu.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"checksumSha\\\":\\\"\\\",\\\"fileExt\\\":\\\"txt\\\",\\\"fdata\\\":\\\"{}\\\",\\\"fType\\\":1}\",\"fdata\":\"{}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
         "clientId": "7001"
       },
       "canonical": {
@@ -150,6 +168,24 @@
         "metric": 11199,
         "clientId": "7001"
       },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tài liệu.TXT\",\"extension\":\"TXT\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":\"57\",\"fType\":1,\"params\":\"{\\\"fileSize\\\":\\\"57\\\",\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileExt\\\":\\\"\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
+        "clientId": "7001"
+      },
       "canonical": {
         "title": "Tài liệu.TXT",
         "description": "",
@@ -219,6 +255,24 @@
           "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
         },
         "metric": 11199,
+        "clientId": "7001"
+      },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Bản ghi.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
         "clientId": "7001"
       },
       "canonical": {
@@ -294,6 +348,24 @@
           "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
         },
         "metric": 11199,
+        "clientId": "7001"
+      },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
         "clientId": "7001"
       },
       "canonical": {
@@ -372,6 +444,24 @@
         "metric": 11199,
         "clientId": "7001"
       },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":48001}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
+        "clientId": "7001"
+      },
       "canonical": {
         "title": "Tệp.txt",
         "description": "",
@@ -444,6 +534,24 @@
         "metric": 11199,
         "clientId": "7001"
       },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
+        "clientId": "7001"
+      },
       "canonical": {
         "title": "Tệp.txt",
         "description": "",
@@ -514,6 +622,24 @@
           "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
         },
         "metric": 11199,
+        "clientId": "7001"
+      },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":48001}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
         "clientId": "7001"
       },
       "canonical": {
@@ -591,6 +717,24 @@
         "metric": 11199,
         "clientId": "7001"
       },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
+        "clientId": "7001"
+      },
       "canonical": {
         "title": "Tệp.txt",
         "description": "",
@@ -663,6 +807,24 @@
         "metric": 11199,
         "clientId": "7001"
       },
+      "groupWire": {
+        "endpoint": {
+          "domainType": "file",
+          "path": "/api/group/forward",
+          "query": "zpw_ver=681&zpw_type=24"
+        },
+        "payload": {
+          "grid": "44",
+          "visibility": 0,
+          "ttl": 0,
+          "msgType": 1,
+          "clientId": "7001",
+          "msgInfo": "{\"url\":\"https://synthetic.zdn.vn/reuploaded-file\",\"fileName\":\"Tệp.txt\",\"extension\":\"txt\",\"checksum\":\"97dba18a3f883d241a69fda6fbbfd71f\",\"size\":57,\"fType\":1,\"params\":\"{\\\"fileSize\\\":57,\\\"checksum\\\":\\\"97dba18a3f883d241a69fda6fbbfd71f\\\",\\\"fileId\\\":\\\"source_file_48001\\\"}\",\"reference\":\"{\\\"type\\\":3,\\\"data\\\":\\\"{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1,\\\\\\\"fwLvl\\\\\\\":1,\\\\\\\"rootMsgRef\\\\\\\":{\\\\\\\"id\\\\\\\":\\\\\\\"35b58bea60ee6e55f48ee091a86cf635\\\\\\\",\\\\\\\"ts\\\\\\\":1700000000123,\\\\\\\"logSrcType\\\\\\\":1}}\\\"}\"}",
+          "decorLog": "{\"fw\":{\"pmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"rmsg\":{\"st\":1,\"ts\":1700000000123,\"id\":\"35b58bea60ee6e55f48ee091a86cf635\"},\"fwLvl\":1}}"
+        },
+        "metric": 11818,
+        "clientId": "7001"
+      },
       "canonical": {
         "title": "Tệp.txt",
         "description": "",
@@ -680,5 +842,30 @@
     "ts": 1700000001000,
     "clientId": "7001",
     "toId": "33"
-  }
+  },
+  "ordinaryResponses": [
+    {
+      "name": "ordinary_group_msg_id",
+      "data": {
+        "msgId": "9901",
+        "ts": 1700000001000,
+        "clientId": "7001",
+        "grid": "44"
+      }
+    },
+    {
+      "name": "ordinary_group_no_recipient_echo",
+      "data": {
+        "msgId": "9901",
+        "ts": 1700000001000
+      }
+    },
+    {
+      "name": "e2ee_id_not_normalized_by_ordinary_reader",
+      "data": {
+        "minGlobalMsgId": "9901",
+        "ts": 1700000001000
+      }
+    }
+  ]
 }

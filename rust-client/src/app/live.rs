@@ -1692,7 +1692,7 @@ impl LiveWorker {
                         target.kind == ThreadKind::Direct && target.remote_id != self.account
                     })
                     && Target::from_thread(target_thread).is_ok_and(|target| {
-                        target.kind == ThreadKind::Direct && target.remote_id != self.account
+                        target.kind == ThreadKind::Group || target.remote_id != self.account
                     })
                     && crate::protocol::messaging::numeric_id(source_message_id).is_ok()
             }
@@ -3101,75 +3101,84 @@ mod tests {
     }
 
     #[test]
-    fn file_forward_submit_enqueues_only_scoped_direct_routes_and_cancel() {
-        let command = |cancel, source: &str, target: &str, request_id| {
+    fn file_forward_submit_enqueues_group_and_direct_routes_without_relaxing_source_identity() {
+        let command = |cancel, request_id, source: &str, message: &str, target: &str| {
             if cancel {
                 LiveCommand::CancelFileForward {
                     request_id,
                     source_thread: source.into(),
-                    source_message_id: "901".into(),
+                    source_message_id: message.into(),
                     target_thread: target.into(),
                 }
             } else {
                 LiveCommand::ForwardFile {
                     request_id,
                     source_thread: source.into(),
-                    source_message_id: "901".into(),
+                    source_message_id: message.into(),
                     target_thread: target.into(),
                 }
             }
         };
-        let (worker, mut incoming, _events) = LiveWorker::presentation_fixture("11");
         let request = (1u64 << 61) | 7;
-        for cancel in [false, true] {
-            for (source, target, id) in [
-                ("g:22", "d:33", request),
-                ("d:11", "d:33", request),
-                ("d:22", "d:11", request),
-                ("d:22", "g:33", request),
-                ("d:22", "33", request),
-                ("d:0", "d:33", request),
-                ("d:22", "d:33", 0),
-            ] {
-                assert_eq!(
-                    worker.submit(command(cancel, source, target, id)),
-                    Err(SubmitError::Invalid)
-                );
-                assert!(incoming.try_recv().is_err());
-            }
-            worker
-                .submit(command(cancel, "d:22", "d:33", request))
-                .unwrap();
-            match incoming.try_recv().unwrap() {
-                LiveCommand::ForwardFile {
-                    request_id,
-                    source_thread,
-                    source_message_id,
-                    target_thread,
-                } if !cancel => assert_eq!(
-                    (
-                        request_id,
-                        source_thread.as_str(),
-                        source_message_id.as_str(),
-                        target_thread.as_str()
-                    ),
-                    (request, "d:22", "901", "d:33")
-                ),
-                LiveCommand::CancelFileForward {
-                    request_id,
-                    source_thread,
-                    source_message_id,
-                    target_thread,
-                } if cancel => assert_eq!(
-                    (
-                        request_id,
-                        source_thread.as_str(),
-                        source_message_id.as_str(),
-                        target_thread.as_str()
-                    ),
-                    (request, "d:22", "901", "d:33")
-                ),
-                other => panic!("Wrong file-forward route: {other:?}"),
+        for account in ["11", "44"] {
+            let (worker, mut commands, _events) = LiveWorker::presentation_fixture(account);
+            let direct_self = format!("d:{account}");
+            let group_with_account_id = format!("g:{account}");
+            for cancel in [false, true] {
+                // A numeric group ID equal to the account is a group target,
+                // never a direct conversation with the account itself.
+                for target in ["d:33", "g:33", group_with_account_id.as_str()] {
+                    worker
+                        .submit(command(cancel, request, "d:22", "901", target))
+                        .unwrap();
+                    match (cancel, commands.try_recv().unwrap()) {
+                        (
+                            false,
+                            LiveCommand::ForwardFile {
+                                request_id,
+                                source_thread,
+                                source_message_id,
+                                target_thread,
+                            },
+                        )
+                        | (
+                            true,
+                            LiveCommand::CancelFileForward {
+                                request_id,
+                                source_thread,
+                                source_message_id,
+                                target_thread,
+                            },
+                        ) => assert_eq!(
+                            (
+                                request_id,
+                                source_thread.as_str(),
+                                source_message_id.as_str(),
+                                target_thread.as_str(),
+                            ),
+                            (request, "d:22", "901", target),
+                        ),
+                        other => panic!("File forwarding changed route or scope: {other:?}"),
+                    }
+                }
+                for (id, source, message, target) in [
+                    (0, "d:22", "901", "g:33"),
+                    (request, "g:22", "901", "g:33"),
+                    (request, direct_self.as_str(), "901", "g:33"),
+                    (request, "d:22", "901", direct_self.as_str()),
+                    (request, "d:22", "901", "33"),
+                    (request, "d:22", "901", "g:0"),
+                    (request, "d:22", "901", "g:invalid"),
+                    (request, "d:0", "901", "g:33"),
+                    (request, "d:22", "invalid", "g:33"),
+                ] {
+                    assert_eq!(
+                        worker.submit(command(cancel, id, source, message, target)),
+                        Err(SubmitError::Invalid),
+                        "account={account}, cancel={cancel}, source={source}, target={target}",
+                    );
+                    assert!(commands.try_recv().is_err());
+                }
             }
         }
     }

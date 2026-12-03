@@ -27,12 +27,15 @@ pub(super) fn photo_fixture_state(scene: &str) -> Option<&str> {
 
 #[cfg(test)]
 pub(super) fn file_fixture_state(scene: &str) -> Option<&str> {
-    scene.strip_prefix("file-").filter(|state| {
-        matches!(
-            *state,
-            "ready" | "sending" | "unknown" | "local-failure" | "failed" | "accepted"
-        )
-    })
+    scene
+        .strip_prefix("file-group-")
+        .or_else(|| scene.strip_prefix("file-"))
+        .filter(|state| {
+            matches!(
+                *state,
+                "ready" | "sending" | "unknown" | "local-failure" | "failed" | "accepted"
+            )
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,9 +127,6 @@ impl Picker {
     }
 
     fn toggle(&mut self, target: ForwardTarget) {
-        if self.source.kind == SourceKind::File && !target.thread_id.starts_with("d:") {
-            return;
-        }
         if let Some(index) = self
             .selected
             .iter()
@@ -182,7 +182,6 @@ impl Picker {
         let account = &self.source.account;
         let eligible = |thread: &str| {
             visible(thread)
-                && (self.source.kind != SourceKind::File || thread.starts_with("d:"))
                 && (thread
                     .strip_prefix("d:")
                     .is_some_and(|peer| peer != account && valid_source_id(peer))
@@ -301,16 +300,12 @@ impl Forwarding {
                 source_message_id: request.source.message.clone(),
                 target_thread: request.targets[0].clone(),
             },
-            SourceKind::File
-                if request.targets.len() == 1 && request.targets[0].starts_with("d:") =>
-            {
-                LiveCommand::ForwardFile {
-                    request_id: request.id,
-                    source_thread: request.source.thread.clone(),
-                    source_message_id: request.source.message.clone(),
-                    target_thread: request.targets[0].clone(),
-                }
-            }
+            SourceKind::File if request.targets.len() == 1 => LiveCommand::ForwardFile {
+                request_id: request.id,
+                source_thread: request.source.thread.clone(),
+                source_message_id: request.source.message.clone(),
+                target_thread: request.targets[0].clone(),
+            },
             SourceKind::Photo | SourceKind::File => return,
         };
         if worker.submit(command).is_ok() {
@@ -684,7 +679,8 @@ impl Forwarding {
         let file_state = file_fixture_state(scene);
         let photo_state = photo_fixture_state(scene);
         let media_state = file_state.or(photo_state);
-        let group_photo = photo_state.is_some() && scene.starts_with("group-");
+        let group_media = (photo_state.is_some() && scene.starts_with("group-"))
+            || (file_state.is_some() && scene.starts_with("file-group-"));
         let mut picker = Picker::new(Source {
             kind: if file_state.is_some() {
                 SourceKind::File
@@ -709,7 +705,7 @@ impl Forwarding {
             friends[0],
             (
                 "g:33",
-                if group_photo {
+                if group_media {
                     "Thiết kế giao diện và kiểm thử cùng khách hàng với tên nhóm tiếng Việt rất dài"
                 } else {
                     "Kế hoạch ra mắt tháng mười hai"
@@ -719,7 +715,7 @@ impl Forwarding {
             friends[1],
         ];
         picker.entries =
-            if group_photo || matches!(scene, "group-targets" | "group-results" | "group-source") {
+            if group_media || matches!(scene, "group-targets" | "group-results" | "group-source") {
                 mixed
             } else {
                 friends
@@ -736,7 +732,7 @@ impl Forwarding {
             _ => 1,
         };
         for index in 0..count {
-            let entry = picker.entries[if group_photo { 1 } else { index }].clone();
+            let entry = picker.entries[if group_media { 1 } else { index }].clone();
             picker.toggle(entry);
         }
         if matches!(scene, "mixed" | "group-results" | "unknown") {
@@ -1142,11 +1138,7 @@ fn show_recipients(ui: &mut egui::Ui, picker: &mut Picker, search_enabled: bool)
                             &picker.source.thread,
                             &picker.source.message,
                         ))
-                        .hint_text(if picker.source.kind == SourceKind::File {
-                            "Tìm bạn bè"
-                        } else {
-                            "Tìm bạn bè hoặc nhóm"
-                        })
+                        .hint_text("Tìm bạn bè hoặc nhóm")
                         .vertical_align(egui::Align::Center)
                         .char_limit(128),
                 )
@@ -1166,11 +1158,7 @@ fn show_recipients(ui: &mut egui::Ui, picker: &mut Picker, search_enabled: bool)
         } else if picker.search.trim() != picker.query {
             ui.label("Chọn Tìm để cập nhật kết quả.");
         } else if picker.entries.is_empty() && picker.error.is_none() {
-            ui.label(if picker.source.kind == SourceKind::File {
-                "Không tìm thấy bạn bè phù hợp."
-            } else {
-                "Không tìm thấy bạn bè hoặc nhóm phù hợp."
-            });
+            ui.label("Không tìm thấy bạn bè hoặc nhóm phù hợp.");
         }
     } else if picker.selected.is_empty() {
         ui.label("Chưa chọn người nhận.");
@@ -1187,6 +1175,9 @@ fn show_recipients(ui: &mut egui::Ui, picker: &mut Picker, search_enabled: bool)
         Vec::new()
     };
     let max_height = (ui.ctx().screen_rect().height() - 360.0).clamp(96.0, 320.0);
+    // The modal body already scrolls. A list that exceeds its currently visible
+    // space must own that overflow instead of treating clipped rows as visible.
+    let max_height = max_height.min((ui.clip_rect().bottom() - ui.cursor().top()).max(44.0));
     let mut toggled = None;
     egui::ScrollArea::vertical()
         .id_salt((
@@ -1817,7 +1808,7 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .entries,
-                [target(33)]
+                [target(33), group(33)]
             );
             let rect = text_rect(&output, "Liên hệ 33");
             let point = egui::pos2(rect.left() + 380.0, rect.center().y);
@@ -1982,15 +1973,15 @@ mod tests {
     }
 
     #[test]
-    fn file_picker_keeps_direct_targets_and_receipt_identity_and_local_failure_lock() {
+    fn file_picker_keeps_singleton_targets_and_receipt_identity_and_local_failure_lock() {
         let (worker, mut commands, _events) = LiveWorker::presentation_fixture("11");
         let mut picker = picker();
         picker.source.kind = SourceKind::File;
         picker.entries = vec![target(33), group(33), target(44)];
         picker.toggle(group(33));
-        assert!(picker.selected.is_empty());
+        assert_eq!(picker.send_targets(), ["g:33"]);
         picker.retain_recipients(&[], |thread| thread != "d:44");
-        assert_eq!(picker.entries, [target(33)]);
+        assert_eq!(picker.entries, [target(33), group(33)]);
         picker.toggle(target(33));
         let mut forwarding = Forwarding::default();
         forwarding.submit(&mut picker, &worker, vec!["d:33".into()]);
@@ -2226,12 +2217,25 @@ mod tests {
 
     #[test]
     fn photo_group_rows_bind_thread_kind_and_explicit_dispatch_keeps_receipts_scoped() {
+        media_group_rows_bind_thread_kind(SourceKind::Photo);
+    }
+
+    #[test]
+    fn file_group_rows_bind_thread_kind_and_explicit_dispatch_keeps_receipts_scoped() {
+        media_group_rows_bind_thread_kind(SourceKind::File);
+    }
+
+    fn media_group_rows_bind_thread_kind(kind: SourceKind) {
         for mode in [
             crate::theme::ThemeMode::Light,
             crate::theme::ThemeMode::Dark,
         ] {
             let ctx = egui::Context::default();
-            let (mut app, root, mut commands, _events) = photo_app(&ctx);
+            let (mut app, root, mut commands, _events) = match kind {
+                SourceKind::Photo => photo_app(&ctx),
+                SourceKind::File => file_app(&ctx),
+                SourceKind::Text => unreachable!(),
+            };
             crate::theme::apply(&ctx, mode);
             let mut output = recipient_frame(&ctx, &mut app, Vec::new());
             for _ in 0..3 {
@@ -2262,7 +2266,7 @@ mod tests {
                 .is_empty());
             output = recipient_frame(&ctx, &mut app, Vec::new());
             // Click the unused trailing area for the group, then a friend,
-            // then the group label. Photo forwarding always keeps one target.
+            // then the group label. Media forwarding always keeps one target.
             let group_label = "Nhóm · Kế hoạch 33";
             for (index, label) in [
                 group_label,
@@ -2272,7 +2276,48 @@ mod tests {
             .into_iter()
             .enumerate()
             {
+                // File previews include a size row. Compact layouts need a
+                // shorter recipient viewport; wheel scrolling must reveal a
+                // complete row before its label is clicked.
+                for _ in 0..8 {
+                    let rect = text_rect(&output, label);
+                    let clip = output.shapes.iter().find_map(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+                            .then_some(shape.clip_rect)
+                    }).unwrap();
+                    if clip.contains_rect(rect) {
+                        break;
+                    }
+                    let direction = if rect.bottom() > clip.bottom() {
+                        -64.0
+                    } else {
+                        64.0
+                    };
+                    output = recipient_frame(
+                        &ctx,
+                        &mut app,
+                        vec![
+                            egui::Event::PointerMoved(egui::pos2(
+                                rect.left() + 16.0,
+                                clip.bottom() - 4.0,
+                            )),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: vec2(0.0, direction),
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    for _ in 0..3 {
+                        output = recipient_frame(&ctx, &mut app, Vec::new());
+                    }
+                }
                 let rect = text_rect(&output, label);
+                let clip = output.shapes.iter().find_map(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+                        .then_some(shape.clip_rect)
+                }).unwrap();
+                assert!(clip.contains_rect(rect), "recipient label must be fully visible before clicking: {label}, rect={rect:?}, clip={clip:?}");
                 let point = if index == 0 {
                     egui::pos2(rect.left() + 380.0, rect.center().y)
                 } else {
@@ -2306,6 +2351,24 @@ mod tests {
             assert_eq!(picker.send_targets(), ["g:33"]);
             assert_eq!(picker.selected.len(), 1);
             assert!(commands.try_recv().is_err());
+            recipient_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("tiếng Việt".into())),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            assert!(
+                commands.try_recv().is_err(),
+                "IME commit and Enter cannot forward media to a group"
+            );
             // Compact search results may require scrolling. The selected tab
             // also exposes the chosen target as the first fully visible row.
             // Let the modal finish resizing before clicking its footer.
@@ -2336,8 +2399,20 @@ mod tests {
             for pressed in [true, false] {
                 recipient_frame(&ctx, &mut app, pointer(send, pressed));
             }
-            let request = match commands.try_recv().unwrap() {
+            let command = commands.try_recv().unwrap();
+            assert!(matches!(
+                (&command, kind),
+                (LiveCommand::ForwardPhoto { .. }, SourceKind::Photo)
+                    | (LiveCommand::ForwardFile { .. }, SourceKind::File)
+            ));
+            let request = match command {
                 LiveCommand::ForwardPhoto {
+                    request_id,
+                    source_thread,
+                    source_message_id,
+                    target_thread,
+                }
+                | LiveCommand::ForwardFile {
                     request_id,
                     source_thread,
                     source_message_id,
@@ -2353,16 +2428,70 @@ mod tests {
                     );
                     request_id
                 }
-                other => panic!("wrong group-photo route: {other:?}"),
+                other => panic!("wrong group-media route: {other:?}"),
             };
+            assert_ne!(
+                request & (1u64 << if kind == SourceKind::File { 61 } else { 62 }),
+                0
+            );
+            assert_eq!(
+                request & (1u64 << if kind == SourceKind::File { 62 } else { 61 }),
+                0
+            );
+            for _ in 0..3 {
+                output = recipient_frame(&ctx, &mut app, Vec::new());
+            }
+            let stop = text_rect(&output, "Dừng chuyển tiếp").center();
+            for pressed in [true, false] {
+                recipient_frame(&ctx, &mut app, pointer(stop, pressed));
+            }
+            match (commands.try_recv().unwrap(), kind) {
+                (
+                    LiveCommand::CancelPhotoForward {
+                        request_id,
+                        target_thread,
+                        ..
+                    },
+                    SourceKind::Photo,
+                )
+                | (
+                    LiveCommand::CancelFileForward {
+                        request_id,
+                        target_thread,
+                        ..
+                    },
+                    SourceKind::File,
+                ) => {
+                    assert_eq!(request_id, request);
+                    assert_eq!(target_thread, "g:33");
+                }
+                (command, _) => panic!("wrong group-media cancel: {command:?}"),
+            }
+            let finished: fn(u64, &str, PhotoForwardOutcome) -> LiveEvent =
+                if kind == SourceKind::File {
+                    file_finished
+                } else {
+                    photo_finished
+                };
+            let other_finished: fn(u64, &str, PhotoForwardOutcome) -> LiveEvent =
+                if kind == SourceKind::File {
+                    photo_finished
+                } else {
+                    file_finished
+                };
             let forwarding = &mut app.live.as_mut().unwrap().forwarding;
-            forwarding.observe(&photo_finished(
+            forwarding.observe(&finished(request, "d:33", PhotoForwardOutcome::Accepted));
+            assert!(forwarding.active_media());
+            forwarding.observe(&other_finished(
                 request,
-                "d:33",
+                "g:33",
                 PhotoForwardOutcome::Accepted,
             ));
-            assert!(forwarding.active_photo());
-            forwarding.observe(&photo_finished(
+            assert!(
+                forwarding.active_media(),
+                "a different media kind cannot settle the request"
+            );
+            forwarding.observe(&finished(
                 request,
                 "g:33",
                 PhotoForwardOutcome::AcceptedLocalFailure,
@@ -2371,7 +2500,7 @@ mod tests {
             assert!(picker.send_targets().is_empty());
             assert!(!picker.can_restart());
             assert_eq!(picker.selected[0].target.thread_id, "g:33");
-            assert!(!forwarding.active_photo());
+            assert!(!forwarding.active_media());
             assert_eq!(app.drafts.active.text, "Bản nháp đang gõ tiếng Việt");
             drop(app);
             std::fs::remove_dir_all(root).unwrap();
@@ -2379,28 +2508,30 @@ mod tests {
     }
 
     #[test]
-    fn photo_group_selection_is_removed_when_hidden_or_departed() {
-        let mut picker = picker();
-        picker.source.kind = SourceKind::Photo;
-        picker.entries = vec![target(33), group(33), group(44)];
-        picker.toggle(group(33));
-        picker.retain_recipients(&[], |thread| thread != "g:33");
-        assert!(picker.selected.is_empty());
-        assert_eq!(picker.entries, [target(33), group(44)]);
-        picker.toggle(group(44));
-        picker.retain_recipients(
-            &[Conversation {
-                id: "g:44".into(),
-                title: "Đã rời".into(),
-                last_message_at_ms: 0,
-                last_text: String::new(),
-                last_sender: String::new(),
-                group_left: true,
-            }],
-            |_| true,
-        );
-        assert!(picker.selected.is_empty());
-        assert_eq!(picker.entries, [target(33)]);
+    fn media_group_selection_is_removed_when_hidden_or_departed() {
+        for kind in [SourceKind::Photo, SourceKind::File] {
+            let mut picker = picker();
+            picker.source.kind = kind;
+            picker.entries = vec![target(33), group(33), group(44)];
+            picker.toggle(group(33));
+            picker.retain_recipients(&[], |thread| thread != "g:33");
+            assert!(picker.selected.is_empty());
+            assert_eq!(picker.entries, [target(33), group(44)]);
+            picker.toggle(group(44));
+            picker.retain_recipients(
+                &[Conversation {
+                    id: "g:44".into(),
+                    title: "Đã rời".into(),
+                    last_message_at_ms: 0,
+                    last_text: String::new(),
+                    last_sender: String::new(),
+                    group_left: true,
+                }],
+                |_| true,
+            );
+            assert!(picker.selected.is_empty());
+            assert_eq!(picker.entries, [target(33)]);
+        }
     }
 
     #[test]

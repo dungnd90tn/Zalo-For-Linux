@@ -552,23 +552,6 @@ mod live {
             account: &str,
             query: &str,
         ) -> Result<Vec<ForwardTarget>> {
-            self.cached_forward_targets_kind(account, query, false)
-        }
-
-        pub(crate) fn cached_forward_friends(
-            &self,
-            account: &str,
-            query: &str,
-        ) -> Result<Vec<ForwardTarget>> {
-            self.cached_forward_targets_kind(account, query, true)
-        }
-
-        fn cached_forward_targets_kind(
-            &self,
-            account: &str,
-            query: &str,
-            friends_only: bool,
-        ) -> Result<Vec<ForwardTarget>> {
             ensure!(
                 valid_source_id(account)
                     && query.chars().count() <= 128
@@ -594,17 +577,10 @@ mod live {
                  AND d.search_name LIKE ?2 ESCAPE '\\'
                  AND NOT EXISTS(SELECT 1 FROM temp.live_hidden h WHERE h.account_id=d.account_id AND h.thread_id=d.thread_id)
                  AND NOT EXISTS(SELECT 1 FROM e2ee_threads e WHERE e.account_id=d.account_id AND e.thread_id=d.thread_id)
-                 AND (?5=0 OR d.is_group=0)
                  ORDER BY d.display_name,d.thread_id LIMIT ?3",
             )?;
             let rows = statement.query_map(
-                params![
-                    account,
-                    pattern,
-                    MAX_TARGETS as i64,
-                    MAX_GROUP_MEMBERS,
-                    friends_only
-                ],
+                params![account, pattern, MAX_TARGETS as i64, MAX_GROUP_MEMBERS],
                 |row| {
                     Ok(ForwardTarget {
                         thread_id: row.get(0)?,

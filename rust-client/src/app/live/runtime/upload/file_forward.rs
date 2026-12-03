@@ -124,6 +124,7 @@ pub(super) async fn run(
     progress: watch::Sender<Progress>,
     requests: mpsc::Sender<Authorization>,
     cache: Arc<Mutex<ResourceCache>>,
+    privacy: Arc<std::sync::RwLock<privacy::Projection>>,
 ) -> Outcome {
     let mut reserved = None;
     let mut dispatched = false;
@@ -141,7 +142,7 @@ pub(super) async fn run(
         let (source_thread,source_id,target_thread)=(request.source_thread.clone(),request.source_message_id.clone(),request.target_thread.clone());
         let(id,source)=db.call_with(StorageOperation::PrepareOutgoing,move |store| store.reserve_file_forward(&account,&source_thread,&source_id,&target_thread,now_ms())).await?;
         reserved=Some(id);
-        authorize(&requests,&cancel,id,false).await?;
+        authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
         let source_target=Target::from_thread(&request.source_thread)?;
         let target=Target::from_thread(&request.target_thread)?;
         tokio::select! { biased;
@@ -149,9 +150,9 @@ pub(super) async fn run(
             result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&target)=>{result?;},
         };
         let snapshot=download(profile,&client,&source.wire,&cancel,&report).await?;
-        authorize(&requests,&cancel,id,false).await?;
+        let(_,visibility)=authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
         let(file_id,url)=file_resource::upload(&client,&session,&target,&source.wire.file_name,id,&snapshot,&cancel,&cache,|phase,bytes|report(phase,bytes,snapshot.size)).await?;
-        let parameters=wire_forward::parameters(&target,id,session.imei(),&source.wire,&url,&source.reference)?;
+        let parameters=wire_forward::parameters(&target,id,session.imei(),&source.wire,&url,&source.reference,visibility)?;
         let content=wire_forward::content(&source.wire,&url)?;
         let account=session.account_id().to_owned();
         db.call_with(StorageOperation::PrepareOutgoing,move |store|store.file_forward_resource(&account,id,&parameters,&content,&file_id)).await?;
@@ -160,10 +161,12 @@ pub(super) async fn run(
             _=cancelled(&cancel)=>anyhow::bail!("File forward cancelled"),
             result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&target)=>result?,
         };
-        let canonical=authorize(&requests,&cancel,id,true).await?.ok_or(WireError::Invalid)?;
+        let(canonical,final_visibility)=authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,true).await?;
+        anyhow::ensure!(visibility==final_visibility,"File forwarding visibility changed");
+        let canonical=canonical.ok_or(WireError::Invalid)?;
         anyhow::ensure!(source_ttl.applies(&source_target) && target_ttl.applies(&target), "File forwarding TTL proof expired");
         let body=url::form_urlencoded::Serializer::new(String::new()).append_pair("params",&session.encrypt_payload(&canonical)?).finish();
-        let url=wire_forward::endpoint(root_for(&session,"file")?.as_str(),session.client_type())?;
+        let url=wire_forward::endpoint(root_for(&session,"file")?.as_str(),session.client_type(),target.kind)?;
         anyhow::ensure!(!cancel.load(Ordering::Acquire), "File forward cancelled");
         dispatched=true;
         let payload=tokio::select! { biased;

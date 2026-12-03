@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 def require(condition, message):
     if not condition:
@@ -63,21 +63,23 @@ def main():
             originals = conn.execute("SELECT * FROM messages WHERE message_id IN ('demo-1','demo-2','demo-3') ORDER BY message_id").fetchall()
         require((count, accounts, threads) == (19, 1, 6), "repeated demo startup changed seeded message identity/count")
         require(len(originals) == 3, "legacy demo messages disappeared")
-        # Schema 35 changes the durable FILE JSON contract, without rewriting
-        # source eligibility or delivery states from schema 34.
+        # Schemas 35/36 version durable FILE JSON without rewriting source
+        # eligibility or delivery states from schema 34 or 35.
         with sqlite3.connect(data / "messages.sqlite3") as conn:
             conn.execute("INSERT INTO file_forward_sources VALUES ('0','welcome','demo-1',NULL,0,'synthetic-old-proof')")
             for client, state, server in (("7001", "unknown", None), ("7002", "acknowledged", "9902"), ("7003", "accepted", "9903")):
                 conn.execute("INSERT INTO file_forward_outbox(account_id,client_id,thread_id,source_thread_id,source_message_id,source_fingerprint,reference,created_at_ms,state,parameters,parameters_hash,file_id,media_metadata,server_id,server_ts) VALUES ('11',?,'d:33','d:22','9001','synthetic-old-fingerprint','{}',1700000000123,?,?,zeroblob(32),'old-upload-id','{}',?,1700000000999)", (client, state, b"synthetic-old-intent", server))
             sources = conn.execute("SELECT * FROM file_forward_sources ORDER BY rowid").fetchall()
             intents = conn.execute("SELECT * FROM file_forward_outbox ORDER BY rowid").fetchall()
-            conn.execute("PRAGMA user_version=34")
-        for _ in range(2):
-            require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 34 upgrade lost demo history")
-            with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
-                require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "profile did not upgrade from schema 34")
-                require(conn.execute("SELECT * FROM file_forward_sources ORDER BY rowid").fetchall() == sources, "format upgrade changed source eligibility")
-                require(conn.execute("SELECT * FROM file_forward_outbox ORDER BY rowid").fetchall() == intents, "format upgrade changed FILE delivery state or intent")
+        for previous_version in (35, 34):
+            with sqlite3.connect(data / "messages.sqlite3") as conn:
+                conn.execute(f"PRAGMA user_version={previous_version}")
+            for _ in range(2):
+                require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, f"schema {previous_version} upgrade lost demo history")
+                with sqlite3.connect(f"file:{data / 'messages.sqlite3'}?mode=ro", uri=True) as conn:
+                    require(conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, f"profile did not upgrade from schema {previous_version}")
+                    require(conn.execute("SELECT * FROM file_forward_sources ORDER BY rowid").fetchall() == sources, "format upgrade changed source eligibility")
+                    require(conn.execute("SELECT * FROM file_forward_outbox ORDER BY rowid").fetchall() == intents, "format upgrade changed FILE delivery state or intent")
         with sqlite3.connect(data / "messages.sqlite3") as conn:
             conn.executescript("DROP TABLE file_forward_outbox; DROP TABLE file_forward_sources; PRAGMA user_version=33;")
         require(json.loads(run("--demo", "--headless").stdout)["messages_loaded"] == 2, "schema 33 upgrade lost demo history")

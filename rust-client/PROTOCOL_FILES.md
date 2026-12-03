@@ -89,13 +89,20 @@ No live account is used by these fixtures.
 ## Forwarding one stored ordinary file
 
 The native preview can forward one stored ordinary file of at most **100 MiB**
-from a direct conversation to one verified, unblocked friend. This is a separate
-FILE single-forward path, not a text `mforward` or a new local-file send. Source
-eligibility binds authenticated account/thread/message/sender/client IDs, timestamp,
-complete media and explicit ordinary `ttl: 0`. Both direct peers need complete
-fresh 563 encryption checks and ordinary conversation TTL snapshots before the
-source download and again before final dispatch. Current privacy, source identity
-and friend eligibility are checked at worker boundaries.
+from a direct conversation to one verified, unblocked friend or one ordinary
+group with fewer than 100 members. This is a separate FILE single-forward path,
+not a text `mforward` or a new local-file send. Source eligibility binds
+authenticated account/thread/message/sender/client IDs, timestamp, complete media
+and explicit ordinary `ttl: 0`. Both source and destination require ordinary
+conversation TTL snapshots before source download and again before final
+dispatch. Direct peers require complete fresh 563 encryption checks. A group
+destination requires
+fresh ordinary visibility, complete membership, current membership and send
+permission before download, before upload and before final dispatch. The
+direct source still requires a complete 563 encryption snapshot; group authority
+is not inferred from that snapshot or from a cached directory candidate. Current
+privacy, source identity and destination eligibility are checked at worker
+boundaries.
 
 This first scope accepts a nonempty filename, positive size and lowercase MD5,
 ordinary `fType: 1` or its source-supported absence, optional empty `checksumSha`
@@ -105,7 +112,7 @@ source `params.fileId` is validated and preserved with its original number/strin
 type, independently of the fresh upload ID. An optional top-level source `fileId`
 is validated but not forwarded; the original builder does not use it, so it need
 not equal `params.fileId`. IDs use the existing bounded upload-ID validator.
-Group sources/destinations, multiple recipients, folders, cloud/encrypted files,
+Group sources, multiple recipients, folders, cloud/encrypted files,
 thumbnails, nonempty descriptions/checksumSha, rich `fdata` and unknown metadata
 remain unsupported. Expired-link renewal and clone-by-stored-URL branches are
 not implemented.
@@ -119,13 +126,16 @@ a 15-second deadline, body reads a 30-second idle deadline and the request a
 300-second total limit. Cancellation interrupts stalled headers or body reads.
 
 Ordinary sends and forwards share only the bounded chunk/resource upload helper.
-After reupload, forwarding uses `/api/message/forward`, numeric `msgType: 1`,
-`toId`, `imei`, `ttl: 0`, the source-derived reference/decor log and serialized
-`msgInfo`. Its file fields are `url`, normalized `fileName`, `extension`,
+After reupload, direct forwarding uses `/api/message/forward`, `toId` and `imei`.
+Group forwarding uses FILE `/api/group/forward`, `grid` and numeric
+`visibility: 0`, omitting `toId` and `imei`. Both use numeric `msgType: 1`,
+`ttl: 0`, the source-derived reference/decor log and serialized `msgInfo`.
+Its file fields are `url`, normalized `fileName`, `extension`,
 `checksum`, original `size`, ordinary `fType` and serialized preserved `params`.
-The ordinary upload final `/api/message/asyncfile/msg` is never submitted by this
-path. The independent source oracle executes the original content, filename,
-reference and request builders; invented receipt cases verify the ordinary
+Neither ordinary upload final `/api/message/asyncfile/msg` nor
+`/api/group/asyncfile/msg` is submitted by this path. The independent source
+oracle executes the original content, filename, reference and request builders;
+invented receipt cases verify the ordinary
 response reader, not the real service's ACK shape.
 
 Schema **34** adds `file_forward_sources` and `file_forward_outbox`. It preserves
@@ -133,10 +143,12 @@ existing history and photo-forward records without backfilling arbitrary cached
 file eligibility. An exact accepted native ordinary-file ledger entry with a
 positive matching server timestamp can provide source proof; uncertain sends,
 changed canonical metadata and explicit source revocation cannot use this fallback.
-Schema **35** versions the durable JSON contract for preserved source IDs without
-changing table layouts or migrating source proofs and intents. Older binaries
-refuse the upgraded profile before reading intents they cannot validate. History, ordinary
-upload/photo ledgers and unresolved FILE deliveries retain their existing state.
+Schema **35** versions the durable JSON contract for preserved source IDs.
+Schema **36** extends this format barrier to group-destination intents, which
+older validators cannot recover. Neither upgrade changes table layouts or
+migrates source proofs and intents. Older binaries refuse the upgraded profile
+before reading intents they cannot validate. History, ordinary upload/photo
+ledgers and unresolved FILE deliveries retain their existing state.
 Previously rejected source proofs remain blocked, including on authenticated
 replay: older clients did not retain enough provenance to distinguish an ID-only
 refusal from a privacy or encryption refusal. This upgrade never revives them.
@@ -164,8 +176,9 @@ real-service acceptance remains pending.
 ## Remaining scope
 
 Cloud files above 100 MiB, resumable transfer, folder upload and encrypted file
-sending remain unavailable. File forwarding outside the single ordinary direct
-scope above remains pending and is separate from uploading a newly selected source.
+sending remain unavailable. File forwarding outside the ordinary direct
+source and single friend/group destination scope above remains pending and is
+separate from uploading a newly selected source.
 The bounded direct-source JPEG path to one friend or eligible ordinary group is
 described in [ordinary direct-photo forwarding](PROTOCOL_MEDIA.md#ordinary-direct-photo-forwarding);
 group sources, multiple recipients, albums and encrypted-photo forwarding remain pending.

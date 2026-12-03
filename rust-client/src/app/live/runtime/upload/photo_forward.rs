@@ -2,31 +2,6 @@
 use super::*;
 use crate::protocol::photo_forward as wire_forward;
 
-#[allow(clippy::too_many_arguments)]
-async fn authorize_destination(
-    client: &reqwest::Client,
-    session: &VerifiedSession,
-    policy: &std::sync::RwLock<privacy::Projection>,
-    request: &super::super::forward::ForwardRequest,
-    requests: &mpsc::Sender<Authorization>,
-    cancel: &AtomicBool,
-    id: u64,
-    final_dispatch: bool,
-) -> Result<(Option<Vec<u8>>, Option<u64>)> {
-    let proof = tokio::select! { biased;
-        _=cancelled(cancel)=>anyhow::bail!("Photo forward cancelled"),
-        result=super::super::forward::verify_photo_forward_group(client,session,policy,request)=>result?,
-    };
-    // The actor checks the complete direct-source encryption snapshot and
-    // durable intent while continuing to service incoming pushes.
-    let canonical = authorize(requests, cancel, id, final_dispatch).await?;
-    let visibility = proof
-        .as_ref()
-        .map(|proof| proof.photo_visibility(session.account_id(), request, policy))
-        .transpose()?;
-    Ok((canonical, visibility))
-}
-
 fn resource_size(urls: &wire_photo::PhotoUrls, prepared_bytes: u64) -> Result<u64> {
     // The authenticated upload completion's primary fileSize is authoritative;
     // hdSize describes another rendition and must not substitute for it.
@@ -102,7 +77,7 @@ pub(super) async fn run(
         let (scope, id, target_thread)=(request.source_thread.clone(),request.source_message_id.clone(),request.target_thread.clone());
         let (id,source)=db.call_with(StorageOperation::PrepareOutgoing,move|s|s.reserve_photo_forward(&account,&scope,&id,&target_thread,now_ms())).await?;
         reserved=Some(id);
-        authorize_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
+        authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
         let source_target=Target::from_thread(&request.source_thread)?;
         let destination_target=Target::from_thread(&request.target_thread)?;
         tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&destination_target)=>{result?;}};
@@ -126,7 +101,7 @@ pub(super) async fn run(
             }=>result?,
         };
         let photo=super::super::photo::prepare_forward(profile,session.account_id().into(),request.target_thread.clone(),bytes,cancel.clone(),session.config().photo_limits).await?;
-        let (_,visibility)=authorize_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
+        let (_,visibility)=authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,false).await?;
         let target=Target::from_thread(&request.target_thread)?;
         let route=session.config().photo_upload_route.ok_or(WireError::Unsupported)?;
         let root=match route {
@@ -184,7 +159,7 @@ pub(super) async fn run(
         db.call_with(StorageOperation::PrepareOutgoing,move|s|s.photo_forward_resource(&account,id,&parameters,&content,resource_size)).await?;
         report(FileTransferPhase::Finalizing,uploaded,photo.size_bytes());
         let (source_ttl,target_ttl)=tokio::select!{biased;_=cancelled(&cancel)=>anyhow::bail!("Photo forward cancelled"),result=super::super::forward::verify_media_forward_ttl(&client,&session,&source_target,&destination_target)=>result?};
-        let (canonical,final_visibility)=authorize_destination(&client,&session,&privacy,&request,&requests,&cancel,id,true).await?;
+        let (canonical,final_visibility)=authorize_forward_destination(&client,&session,&privacy,&request,&requests,&cancel,id,true).await?;
         anyhow::ensure!(visibility==final_visibility,"Photo forwarding visibility changed");
         let canonical=canonical.ok_or(WireError::Invalid)?;
         anyhow::ensure!(source_ttl.applies(&source_target) && target_ttl.applies(&destination_target),"Photo forwarding TTL proof expired");
